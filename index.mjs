@@ -16,6 +16,13 @@ const AUTODL_MODELS = [
     timeoutSeconds: 180,
   },
   {
+    id: 'flux-schnell',
+    title: 'FLUX.1-schnell (AutoDL 极速生图)',
+    capability: 'image',
+    kind: 'image',
+    tier: 'free',
+  },
+  {
     id: 'sdxl-turbo',
     category: 'image',
     title: 'SDXL Turbo 快速出图',
