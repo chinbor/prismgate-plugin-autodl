@@ -1,6 +1,6 @@
 {
   "id": "autodl",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
@@ -12,21 +12,37 @@
     "image",
     "video"
   ],
-  "summary": "连接 AutoDL 云端 GPU 实例运行 FLUX / SDXL 生图与 MiniMax-H3 量化版 / Wan2.1 / LTX-Video 生视频工作流。",
-  "riskNote": "自有实例算力",
+  "summary": "全自动云端 GPU 算力与多模态创作引擎。复用、唤醒或按需创建 AutoDL Pro 实例，支持独立推理服务和企业弹性部署。",
+  "riskNote": "唤醒及新建会计费，关机后存储仍可能收费",
   "notices": [
-    "需先在 AutoDL 控制台启动 GPU 实例并暴露 OpenAI 兼容的生图/生视频 HTTP 端点（如 *.seetacloud.com 代理地址）。",
-    "算力费用由 AutoDL 账户按实际开机时长独立计费，使用完毕请及时关机释放。",
-    "请勿在公开仓库或分享链接中填写实例 API Key。"
+    "网页登录仅用于查看控制台。开发者 Token 仅填入默认地址账号，直连需使用服务自己的密钥。",
+    "匹配的关机实例可自动唤醒。请使用独立创作账号或绑定实例，避免干扰其他任务。",
+    "插件仅关停自己启动的资源。若断网、强制退出或关机失败，请立即核对控制台。"
   ],
   "permissions": {
     "network": [
+      "api.autodl.com",
+      "www.autodl.com",
       "*.seetacloud.com",
       "*.autodl.com",
       "*.autodl.pro"
     ],
-    "cli": [],
-    "browser": false,
+    "cli": [
+      "ssh",
+      "node"
+    ],
+    "browser": true,
     "filesystem": "plugin-data"
-  }
+  },
+  "prerequisites": [
+    {
+      "kind": "cli",
+      "name": "ssh",
+      "optional": true,
+      "versionArgs": [
+        "-V"
+      ],
+      "hint": "通过实例内 Python 推理时需要 OpenSSH。"
+    }
+  ]
 }

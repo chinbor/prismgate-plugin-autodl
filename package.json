@@ -1,12 +1,12 @@
 {
   "name": "@prismgate-community/prismgate-plugin-autodl",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "author": "chinbor",
-  "repository": "https://github.com/chinbor/prismgate-plugin-autodl",
-  "description": "AutoDL cloud GPU image & video generation plugin for PrismGate (FLUX / SDXL / MiniMax-H3 Quant / Wan2.1 / LTX-Video)",
+  "repository": "https://github.com/prismgate-dev/prismgate-plugin-autodl",
+  "description": "AutoDL 全自动云端 GPU 算力与多模态创作引擎",
   "keywords": [
     "prismgate-plugin",
     "autodl",
@@ -25,6 +25,12 @@
     "README.md",
     "CHANGELOG.md",
     "icon.svg",
-    "index.mjs"
+    "index.mjs",
+    "autodl-api.mjs",
+    "recipes.json",
+    "runner.mjs",
+    "inference.mjs",
+    "ssh-askpass.mjs",
+    "guardian.mjs"
   ]
 }

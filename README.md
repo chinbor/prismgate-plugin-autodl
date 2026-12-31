@@ -1,41 +1,71 @@
-# AutoDL 云算力
+# AutoDL · 全自动云端 GPU 算力与多模态创作引擎
 
-连接你在 **AutoDL** 租用的云端 GPU 实例，在 PrismGate 中直接调用 **FLUX.1-dev / FLUX.1-schnell**、**SDXL Turbo** 生图与 **MiniMax-H3 量化版**、**Wan2.1**、**LTX-Video** 生视频模型。
+PrismGate 社区插件 v2.0.0，协议版本 1。插件只使用 Node 内置模块，无需安装 npm 依赖。支持 AutoDL Pro、企业弹性部署和自有 OpenAI 兼容推理服务。
 
-## 快速开始
+## 首次使用
 
-1. 在 [AutoDL 控制台](https://www.autodl.com/) 租用并启动 GPU 实例（推荐 RTX 3090 / RTX 4090 / L40S / A100）。
-2. 在实例内部部署兼容 OpenAI 协议的生图 / 生视频服务（或为 ComfyUI 挂载 OpenAI 兼容网关），确保暴露以下接口：
-   - 图像生成：`POST /v1/images/generations`
-   - 视频生成：`POST /v1/videos/generations`
-3. 通过 AutoDL 自定义服务代理获取 HTTPS 地址（例如 `https://u12345-xxxx.westc.seetacloud.com:8443` 或带 `/v1` 后缀的地址）。
-4. 在 PrismGate 打开本插件 → **「登录账号」→「配置 API Key 账号」**，填入账号名称、实例服务地址与 API Key。
-5. 启用账号后即可在「模型能力」或本地 `/v1` 路由中直接调用以下模型。
+1. 在 PrismGate 选择 AutoDL。可先通过隔离网页登录 [AutoDL 控制台](https://www.autodl.com/)，从「账号 → 设置 → 开发者 Token」取得凭据。网页登录只用于查看控制台。
+2. 添加 API 账号，保留默认地址 `https://api.autodl.com`，填写开发者 Token。个人或企业实名认证后即可调度已有 Pro 实例。刷新权益可查看人民币余额、代金券、累计消费、运行实例数量和现有实例的 GPU 型号。列表不代表全平台实时库存。
+3. 选择配方并发送提示词。查看模型和刷新权益不会开机。**测试模型会真实执行，可能开始计费**。默认优先复用匹配的在线机器，其次唤醒匹配的关机实例。请预先准备适用镜像，共享账号建议用 `instanceUuid` 限定目标。
+4. 已有推理端点可在 API 账号中直接填写服务根地址或含 `/v1` 的地址，使用该服务自己的密钥。直连跳过 AutoDL 钱包与开关机。请勿把开发者 Token 填到自定义地址账号中。
 
-## 支持模型
+## 配方
 
-| 模型 ID | 类型 | 说明 | 推荐显卡 | 默认超时 |
+| 模型 ID | 输出 | 优先 GPU | 最低显存参考 | 任务时限 |
 | --- | --- | --- | --- | --- |
-| `flux-dev` | 图像生成 | FLUX.1-dev 高质量文生图 | RTX 4090 | 180s |
-| `flux-schnell` | 图像生成 | FLUX.1-schnell 极速文生图 | RTX 3090 / 4090 | 90s |
-| `sdxl-turbo` | 图像生成 | SDXL Turbo 快速出图 | RTX 3090 | 90s |
-| `minimax-h3-quant` | 视频生成 | MiniMax-H3 量化可部署版（INT8 / FP8 / GGUF，单卡 24G~48G 显存可跑） | RTX 4090 / L40S / A100 | 480s |
-| `wan2.1-t2v` | 视频生成 | Wan2.1 文生视频 | RTX 4090 / A100 | 300s |
-| `ltx-video` | 视频生成 | LTX-Video 轻量生视频 | RTX 3090 / 4090 | 240s |
+| flux-dev | 图片 | RTX 4090 | 24 GB | 240 秒 |
+| flux-schnell | 图片 | RTX 3090 / 4090 | 24 GB | 120 秒 |
+| sdxl-turbo | 图片 | RTX 3090 | 8 GB | 120 秒 |
+| wan2.1-t2v | 视频 | RTX 4090 / A100 | 12 GB | 480 秒 |
+| ltx-video | 视频 | RTX 3090 / 4090 | 16 GB | 300 秒 |
+| minimax-h3-quant | 数字人口播、视频 | RTX 4090 / L40S / A100 | 24 GB | 600 秒 |
 
-## AutoDL 实例快速部署检查清单
+配方由 [recipes.json](./recipes.json) 定义。显存需求随量化、分辨率、帧数和 CPU 卸载变化。列表缺少显存时按 GPU 型号筛选。MiniMax-H3 需要自备支持 INT8 或 GGUF 的服务或镜像。
 
-在 PrismGate 中发起生图或生视频请求前，建议逐项确认以下条件：
+## 调度配置
 
-- [ ] AutoDL 实例状态为「运行中」，剩余显存满足目标模型要求（FLUX.1-dev / MiniMax-H3 量化版建议 ≥ 24GB 显存）；
-- [ ] 实例内 OpenAI 兼容网关已监听 `6006` 或自定义服务端口，并通过 `*.seetacloud.com` 代理地址暴露 HTTPS 访问；
-- [ ] 网关已正常路由 `POST /v1/images/generations` 与 `POST /v1/videos/generations`，并启用了正确的 Bearer API Key 鉴权；
-- [ ] 已在 PrismGate「登录账号」中填入完整实例地址与 API Key，且该账号处于启用状态；
-- [ ] 创作结束后记得在 AutoDL 控制台及时关机释放算力，避免产生额外开机费用。
+高级选项来自插件隔离存储键 `autodl-config`。可由使用 PrismGate SDK 的宿主通过 `ctx.store.save('autodl-config', config)` 写入。以下示例默认禁止新建，填写真实的私有镜像 UUID 和 GPU 规格后，按需将 `autoCreate` 改为 `true`。
 
-## 故障排查
+```json
+{
+  "autoCreate": false,
+  "idleAutoStopSec": 300,
+  "minBalance": 1,
+  "reqGpuAmount": 1,
+  "cudaVFrom": 118,
+  "recipes": {
+    "flux-dev": {
+      "imageUuid": "",
+      "gpuSpecUuid": "",
+      "dataCenterList": []
+    }
+  }
+}
+```
 
-- **无法连接实例**：请确认 AutoDL 实例处于「运行中」状态，代理端口已正确映射，且实例内的推理服务已监听对应端口。
-- **HTTP 401 / 403**：请核对 PrismGate 中填写的 API Key 是否与服务端环境变量一致。
-- **HTTP 404**：说明服务未提供 `/v1/images/generations` 或 `/v1/videos/generations` 路由，请检查网关地址是否多写或少写路径前缀。
-- **HTTP 502 / 503 / 504**：AutoDL 代理网关可达，但实例内模型服务未启动、显存溢出或推理超时，请登录实例终端查看服务日志。
+- 配置优先级从低到高为全局、`recipes[模型 ID]`、`accounts[账号 ID]`、该账号下的 `recipes[模型 ID]`。创建参数仅取自本地配置，推理请求无法开启自动创建。
+- `autoCreate: false` 强制禁止新建 Pro 实例。省略时，同时提供 `imageUuid` 和 `gpuSpecUuid` 即表示授权自动创建。显式开启也必须具备有效的镜像和规格。配方的 `defaultImageUuid` 默认留空，避免用未经验证的镜像开机。实例绑定 `instanceUuid` 禁止回退到其他机器或新建。
+- 可选参数包括 `dataCenterList`、`instanceName`、`reqGpuAmount`（1–4）、`expandSystemDiskByGb`、`cudaVFrom` 和 `startCommand`。最后一项作为平台原生开机命令原样提交，只能使用你信任的管理员配置。内置推理默认用单卡。
+- 自动新建前检查现金余额，默认低于 ¥1.00 拒绝创建。代金券不计入安全水位。余额检查不限制已有实例的唤醒，也不能充当消费上限。
+- 仅限已完成企业认证的账号，可显式设置 `deployment.enabled: true`、`deployment.name` 和 `deployment.container_template`。模板字段遵循[弹性部署 API](https://www.autodl.com/docs/esd_api_doc/)。该模式独立创建单容器部署，轮询容器，最后停止部署，不删除部署。请为模板配置对应的推理服务和费用上限。
+
+## 推理环境
+
+**直连服务**使用 HTTPS 或本机回环 HTTP，向 `/v1/images/generations` 或 `/v1/videos/generations` 发送同步请求。支持 URL 或 `b64_json` 结果。返回任务 ID 的异步服务需要自行提供同步封装。原始 ComfyUI 工作流需经兼容网关接入。视频请求可以携带 `image`、`audio`、`duration`、`size`、`aspect_ratio`，具体能力由服务决定。
+
+**托管实例**有明确的自定义服务 URL 时优先走 HTTP。Pro 详情中平台自动分配的 6006 域名不表示服务已启动，配置 `transport: "http"` 才会选用该域名。鉴权使用单独的 `inferenceKey`。其余场景默认使用 SSH，亦可指定 `transport: "ssh"`。
+
+- 本机需要支持 `SSH_ASKPASS_REQUIRE` 的 OpenSSH。首次连接接受新主机指纹，变更时拒绝连接。默认尝试密钥和平台返回的临时登录密码，`keyOnly: true` 仅用密钥。独立 Node 助手通过环境接收 SSH 密码，密码不进入参数、文件或账号信息。
+- 云端镜像需要可直接调用的 `python3`、兼容 CUDA 的 PyTorch、Diffusers、Transformers、Accelerate、SentencePiece、Pillow、imageio 和视频编码支持。应预先完成受限模型的许可和镜像内鉴权。首次下载可能超时，推荐预热。权重缓存在 `/root/autodl-tmp/prismgate-cache`，能否跨关机保留取决于该实例的存储配置。
+- 内置 Python 每次输出一张 PNG 或一段 MP4。Wan 和 LTX 走文生视频。H3 镜像需提供 `prismgate_h3.generate(payload, cache_dir=..., quantization=...)`，接收提示词与可选参考图、音频，返回 MP4 字节。配置 `quantization` 可选 `GGUF`（默认）或 `INT8`。插件不附带模型权重或第三方 H3 运行时。
+- 受宿主响应帧大小限制，内联媒体总量限制为 30 MiB，较大结果请改用 URL 输出。
+
+## 关机与故障处理
+
+同一插件进程内，同一凭据的任务串行执行。每次成功后重新计算空闲时间，默认 300 秒，设为 0 立即关机。超时、取消、推理异常、停用插件或移除账号时，主动关停插件唤醒或创建的资源。对原本在线的机器不发关机请求。关机保留实例，磁盘或存储仍可能收费。
+
+插件通过单独的 Node 子进程接收托管租约，父进程失联时尝试关机。宿主提前回收插件会缩短热机保留时间。在本次核对的 PrismGate 版本中，空闲回收时间为 120 秒，普通 RPC 时限为 175 秒，长配方可能在自身时限前被宿主中断。插件会在下一次调度时依据实例 ID 和开机时间核对遗留租约。
+
+**断电、断网、权限失效、平台未返回资源 ID，或宿主同时强杀全部进程时，无法保证自动关机。** 出现异常请立即打开控制台核对实例及弹性部署状态，避免重复提交。建议同时设置平台侧费用提醒与定时关机。
+
+接口依据见 [Pro 实例 API](https://www.autodl.com/docs/instance_pro_api/) 和 [钱包 API](https://www.autodl.com/docs/common_api/)。
