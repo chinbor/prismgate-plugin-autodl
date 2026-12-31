@@ -5,20 +5,26 @@ import { run, shutdown } from './runner.mjs';
 
 const WEB = 'https://www.autodl.com/';
 const recipes = JSON.parse(readFileSync(new URL('./recipes.json', import.meta.url), 'utf8'));
-const accounts = ctx => ctx.store.read('ext-accounts/autodl') || [];
-const enabled = (ctx, id) => accounts(ctx).filter(a =>
-  a.enabled !== false && a.mode !== 'web' && a.apiKey?.trim() && (!id || a.id === id));
+const storeKey = 'ext-accounts/autodl';
+const isApiAccount = a => a.mode !== 'web' && !!a.apiKey?.trim();
+const accounts = ctx => (ctx.store.read(storeKey) || []).filter(isApiAccount);
+const enabled = (ctx, id) => accounts(ctx).filter(a => a.enabled !== false && (!id || a.id === id));
+
+// 只过滤 SDK 的只读视图，增删改仍使用完整列表，保留历史网页记录。
+function apiView(ctx) {
+  return { ...ctx, store: { read: key => key === storeKey ? accounts(ctx) : ctx.store.read(key) } };
+}
 
 export const guides = () => [{
   id: 'autodl-token', title: '打开 AutoDL 控制台获取开发者 Token',
   description: '进入账号 → 设置 → 开发者 Token，添加 API 账号时保留默认地址。自定义推理地址仅填写对应服务的密钥。',
-  url: WEB, urlLabel: '打开 AutoDL 控制台',
+  url: WEB, urlLabel: '打开 AutoDL 控制台获取开发者 Token ↗',
 }];
 
 export async function readAccountInfo(ctx, { accountId, profileId, account } = {}) {
   const row = account || (!profileId && enabled(ctx, accountId)[0]);
   const info = { source: 'AutoDL', checkedAt: Date.now(), quotaState: 'unknown' };
-  if (!row?.apiKey) return { ...info, note: '控制台会话仅用于查看，请另配开发者 Token。' };
+  if (!row || !isApiAccount(row)) return { ...info, note: '请配置 AutoDL 开发者 Token。' };
   if (normalizeUrl(row.baseUrl) !== API) return { ...info, note: '直连推理服务，未查询 AutoDL 钱包。' };
   const [wallet, rows] = await Promise.all([getWalletBalance(row.apiKey), allProInstances(row.apiKey)]);
   const runtimeCount = rows.filter(r => r.status === 'running').length;
@@ -43,19 +49,18 @@ function failure(err) {
   return { status: 502, body: { code: 'AUTODL_FAILURE', error: '请求中断或响应无效，请检查服务和 AutoDL 控制台。' } };
 }
 
-export default ({ webProvider }) => {
-  const base = webProvider({
-    id: 'autodl', webUrl: WEB, cookieDomains: ['autodl.com'], defaultUrl: API,
-    guides, readAccountInfo, accountInfoNote: '控制台会话仅用于查看，推理需配置 API 账号。',
-    async extractSession(_ctx, { profileId }) { return { session: { profileId } }; },
-  });
+export default ({ provider }) => {
+  const base = provider({ id: 'autodl', defaultUrl: API, guides });
   return {
-    ...base, guides, readAccountInfo,
+    id: base.id, guides, readAccountInfo,
     async isRunning(ctx) {
       return !ctx.store.read('stopped') && enabled(ctx).length > 0;
     },
     async status(ctx) {
-      return { ...await base.status(ctx), running: await this.isRunning(ctx), defaultUrl: API, guides: guides() };
+      return {
+        ...await base.status(apiView(ctx)), running: await this.isRunning(ctx),
+        accountDriver: 'api-key', supportsWebAuth: false,
+      };
     },
     async power(ctx, op) {
       const result = await base.power(ctx, op);
@@ -64,15 +69,19 @@ export default ({ webProvider }) => {
     },
     async accounts(ctx, op, args = {}) {
       if (op === 'addAccount') op = 'login';
+      if (args.id && ['login', 'toggleAccount', 'removeAccount'].includes(op) &&
+          !accounts(ctx).some(a => a.id === args.id)) throw Error('找不到该 API 账号');
       if (op === 'login') args = { ...args, label: args.label || 'AutoDL', baseUrl: normalizeUrl(args.baseUrl) };
       if (args.id && (op === 'login' || op === 'removeAccount' || (op === 'toggleAccount' && !args.enabled))) {
         const old = enabled(ctx, args.id)[0];
         if (old) await shutdown(old);
       }
-      const rows = await base.accounts(ctx, op, args);
-      if (op === 'accounts' && args.includeBenefits) {
+      if (op !== 'accounts') return base.accounts(ctx, op, args);
+      const rows = await base.accounts(apiView(ctx), op, args);
+      for (const row of rows) row.mode = 'api-key';
+      if (args.includeBenefits) {
         await Promise.all(rows.map(async row => {
-          if (row.mode !== 'api-key' || !row.enabled || args.pausedAccountIds?.includes(row.id)) return;
+          if (!row.enabled || args.pausedAccountIds?.includes(row.id)) return;
           try { row.accountInfo = await readAccountInfo(ctx, { accountId: row.id }); }
           catch (err) { row.accountInfo = { checkedAt: Date.now(), quotaState: 'unknown', note: failure(err).body.error }; }
         }));

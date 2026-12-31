@@ -1,13 +1,13 @@
 {
   "id": "autodl",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
   "service": "autodl",
   "adapter": "autodl",
   "entry": "index.mjs",
-  "accountDriver": "web+api-key",
+  "accountDriver": "api-key",
   "capabilities": [
     "image",
     "video"
@@ -15,7 +15,7 @@
   "summary": "全自动云端 GPU 算力与多模态创作引擎。复用、唤醒或按需创建 AutoDL Pro 实例，支持独立推理服务和企业弹性部署。",
   "riskNote": "唤醒及新建会计费，关机后存储仍可能收费",
   "notices": [
-    "网页登录仅用于查看控制台。开发者 Token 仅填入默认地址账号，直连需使用服务自己的密钥。",
+    "开发者 Token 仅填入默认地址账号，直连需使用服务自己的密钥。",
     "匹配的关机实例可自动唤醒。请使用独立创作账号或绑定实例，避免干扰其他任务。",
     "插件仅关停自己启动的资源。若断网、强制退出或关机失败，请立即核对控制台。"
   ],
@@ -31,7 +31,7 @@
       "ssh",
       "node"
     ],
-    "browser": true,
+    "browser": false,
     "filesystem": "plugin-data"
   },
   "prerequisites": [
