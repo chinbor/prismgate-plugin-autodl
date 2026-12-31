@@ -4,8 +4,8 @@
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
-  "author": "prismgate-dev",
-  "repository": "https://github.com/prismgate-dev/prismgate-plugin-autodl",
+  "author": "chinbor",
+  "repository": "https://github.com/chinbor/prismgate-plugin-autodl",
   "description": "AutoDL cloud GPU image & video generation plugin for PrismGate (FLUX / SDXL / MiniMax-H3 Quant / Wan2.1 / LTX-Video)",
   "keywords": [
     "prismgate-plugin",
