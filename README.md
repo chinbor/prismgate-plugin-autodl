@@ -23,6 +23,16 @@
 | `wan2.1-t2v` | 视频生成 | Wan2.1 文生视频 | RTX 4090 / A100 | 300s |
 | `ltx-video` | 视频生成 | LTX-Video 轻量生视频 | RTX 3090 / 4090 | 240s |
 
+## AutoDL 实例快速部署检查清单
+
+在 PrismGate 中发起生图或生视频请求前，建议逐项确认以下条件：
+
+- [ ] AutoDL 实例状态为「运行中」，剩余显存满足目标模型要求（FLUX.1-dev / MiniMax-H3 量化版建议 ≥ 24GB 显存）；
+- [ ] 实例内 OpenAI 兼容网关已监听 `6006` 或自定义服务端口，并通过 `*.seetacloud.com` 代理地址暴露 HTTPS 访问；
+- [ ] 网关已正常路由 `POST /v1/images/generations` 与 `POST /v1/videos/generations`，并启用了正确的 Bearer API Key 鉴权；
+- [ ] 已在 PrismGate「登录账号」中填入完整实例地址与 API Key，且该账号处于启用状态；
+- [ ] 创作结束后记得在 AutoDL 控制台及时关机释放算力，避免产生额外开机费用。
+
 ## 故障排查
 
 - **无法连接实例**：请确认 AutoDL 实例处于「运行中」状态，代理端口已正确映射，且实例内的推理服务已监听对应端口。
