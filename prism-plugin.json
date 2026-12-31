@@ -1,6 +1,6 @@
 {
   "id": "autodl",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
@@ -12,7 +12,7 @@
     "image",
     "video"
   ],
-  "summary": "连接 AutoDL 云端 GPU 实例运行 FLUX / SDXL 生图与 Wan2.1 / LTX-Video 生视频工作流。",
+  "summary": "连接 AutoDL 云端 GPU 实例运行 FLUX / SDXL 生图与 MiniMax-H3 量化版 / Wan2.1 / LTX-Video 生视频工作流。",
   "riskNote": "自有实例算力",
   "notices": [
     "需先在 AutoDL 控制台启动 GPU 实例并暴露 OpenAI 兼容的生图/生视频 HTTP 端点（如 *.seetacloud.com 代理地址）。",

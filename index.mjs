@@ -14,13 +14,16 @@ const AUTODL_MODELS = [
     input: '提示词 / 尺寸',
     computeTier: 'RTX 4090',
     timeoutSeconds: 180,
+    samplePrompt: '一座悬浮在云海之上的未来科技棱镜建筑，黄昏金色逆光，电影级摄影细节',
   },
   {
     id: 'flux-schnell',
-    title: 'FLUX.1-schnell (AutoDL 极速生图)',
-    capability: 'image',
-    kind: 'image',
-    tier: 'free',
+    category: 'image',
+    title: 'FLUX.1-schnell 极速生图',
+    input: '提示词 / 尺寸',
+    computeTier: 'RTX 3090 / 4090',
+    timeoutSeconds: 90,
+    samplePrompt: '极简赛博蓝玻璃立方体静置在深色磨砂桌面，霓虹反光，高清渲染',
   },
   {
     id: 'sdxl-turbo',
@@ -29,6 +32,16 @@ const AUTODL_MODELS = [
     input: '提示词',
     computeTier: 'RTX 3090',
     timeoutSeconds: 90,
+    samplePrompt: '雨夜东京街头倒映霓虹灯光的复古咖啡馆，胶片质感',
+  },
+  {
+    id: 'minimax-h3-quant',
+    category: 'video',
+    title: 'MiniMax-H3 量化版生视频',
+    input: '提示词 / 首帧参考图（INT8 / FP8 / GGUF 量化可部署）',
+    computeTier: 'RTX 4090 / L40S / A100',
+    timeoutSeconds: 480,
+    samplePrompt: '清晨阳光穿透森林薄雾，一只红狐狸在苔藓小径上轻快回头张望，电影级自然运镜',
   },
   {
     id: 'wan2.1-t2v',
@@ -37,6 +50,7 @@ const AUTODL_MODELS = [
     input: '提示词 / 时长',
     computeTier: 'RTX 4090 / A100',
     timeoutSeconds: 300,
+    samplePrompt: '日落时分金色海浪缓缓拍打礁石，镜头平稳推进，电影级光影',
   },
   {
     id: 'ltx-video',
@@ -45,6 +59,7 @@ const AUTODL_MODELS = [
     input: '提示词 / 参考图',
     computeTier: 'RTX 3090 / 4090',
     timeoutSeconds: 240,
+    samplePrompt: '桌面上的透明玻璃棱镜缓慢旋转，折射出一道柔和的彩虹光斑',
   },
 ];
 

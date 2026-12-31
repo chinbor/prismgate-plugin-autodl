@@ -1,17 +1,18 @@
 {
   "name": "@prismgate-community/prismgate-plugin-autodl",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "author": "prismgate-dev",
   "repository": "https://github.com/prismgate-dev/prismgate-plugin-autodl",
-  "description": "AutoDL cloud GPU image & video generation plugin for PrismGate (FLUX / SDXL / Wan2.1 / LTX-Video)",
+  "description": "AutoDL cloud GPU image & video generation plugin for PrismGate (FLUX / SDXL / MiniMax-H3 Quant / Wan2.1 / LTX-Video)",
   "keywords": [
     "prismgate-plugin",
     "autodl",
     "flux",
     "sdxl",
+    "minimax-h3",
     "wan2.1",
     "ltx-video"
   ],

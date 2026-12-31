@@ -1,10 +1,10 @@
 # AutoDL 云算力
 
-连接你在 **AutoDL** 租用的云端 GPU 实例，在 PrismGate 中直接调用 **FLUX.1-dev**、**SDXL Turbo** 生图与 **Wan2.1**、**LTX-Video** 生视频模型。
+连接你在 **AutoDL** 租用的云端 GPU 实例，在 PrismGate 中直接调用 **FLUX.1-dev / FLUX.1-schnell**、**SDXL Turbo** 生图与 **MiniMax-H3 量化版**、**Wan2.1**、**LTX-Video** 生视频模型。
 
 ## 快速开始
 
-1. 在 [AutoDL 控制台](https://www.autodl.com/) 租用并启动 GPU 实例（推荐 RTX 3090 / RTX 4090 / A100）。
+1. 在 [AutoDL 控制台](https://www.autodl.com/) 租用并启动 GPU 实例（推荐 RTX 3090 / RTX 4090 / L40S / A100）。
 2. 在实例内部部署兼容 OpenAI 协议的生图 / 生视频服务（或为 ComfyUI 挂载 OpenAI 兼容网关），确保暴露以下接口：
    - 图像生成：`POST /v1/images/generations`
    - 视频生成：`POST /v1/videos/generations`
@@ -17,7 +17,9 @@
 | 模型 ID | 类型 | 说明 | 推荐显卡 | 默认超时 |
 | --- | --- | --- | --- | --- |
 | `flux-dev` | 图像生成 | FLUX.1-dev 高质量文生图 | RTX 4090 | 180s |
+| `flux-schnell` | 图像生成 | FLUX.1-schnell 极速文生图 | RTX 3090 / 4090 | 90s |
 | `sdxl-turbo` | 图像生成 | SDXL Turbo 快速出图 | RTX 3090 | 90s |
+| `minimax-h3-quant` | 视频生成 | MiniMax-H3 量化可部署版（INT8 / FP8 / GGUF，单卡 24G~48G 显存可跑） | RTX 4090 / L40S / A100 | 480s |
 | `wan2.1-t2v` | 视频生成 | Wan2.1 文生视频 | RTX 4090 / A100 | 300s |
 | `ltx-video` | 视频生成 | LTX-Video 轻量生视频 | RTX 3090 / 4090 | 240s |
 
