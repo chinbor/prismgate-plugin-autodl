@@ -5,7 +5,9 @@ import {
   API, AutoDLError, allProInstances, getWalletBalance, createProInstance, powerOnProInstance,
   powerOffProInstance, snapshot, createDeployment, deploymentContainers, stopDeployment,
 } from './autodl-api.mjs';
-import { normalizeUrl, normalizeHfMirror, inputs, httpInference, sshInference } from './inference.mjs';
+import { normalizeUrl, normalizeHfMirror, inputs, httpInference, withSshTunnel } from './inference.mjs';
+import { prepareInputs } from './comfy-workflows.mjs';
+import { comfyMedia, probeComfy, submitComfy, readComfy, waitComfy } from './comfyui.mjs';
 
 const accounts = new Map();
 const keyFor = account => createHash('sha256').update(account.apiKey.trim()).digest('hex');
@@ -14,6 +16,7 @@ const invalid = message => new AutoDLError('CONFIG', message, 400);
 
 export function matches(row, recipe, config = {}) {
   if (config.instanceUuid && row.uuid !== config.instanceUuid) return false;
+  if (row.ramGb && row.ramGb < recipe.minRamGb) return false;
   if (!Number.isFinite(row.gpuNum) || row.gpuNum < 1 || (row.vramGb && row.vramGb < recipe.minVramGb)) return false;
   const gpu = row.gpuName.toUpperCase().replace(/NVIDIA|GEFORCE|RTX|TESLA|[\s_-]/g, '');
   return recipe.preferredGpus.some(name => gpu.startsWith(name.replace(/RTX |\s/g, '')));
@@ -58,7 +61,7 @@ function enqueue(state, task) {
   state.tail = run.catch(() => {});
   const tail = state.tail;
   tail.then(() => {
-    if (state.tail === tail && !state.lease) accounts.delete(state.key);
+    if (state.tail === tail && !state.lease && !state.pending) accounts.delete(state.key);
   });
   return run;
 }
@@ -83,7 +86,10 @@ function guard(state) {
     child.on('exit', () => {
       if (state.lease !== lease) return;
       state.abort.abort();
-      enqueue(state, () => release(state)).catch(() => console.warn('AutoDL 断线保护退出，请检查控制台。'));
+      enqueue(state, () => {
+        clearPending(state);
+        return release(state);
+      }).catch(() => console.warn('AutoDL 断线保护退出，请检查控制台。'));
     });
     lease.child = child;
   }
@@ -258,82 +264,176 @@ async function acquire(state, recipe, config, minimum, signal) {
   return ready(state, signal);
 }
 
-async function infer(state, row, recipe, payload, config, signal) {
+async function managedEndpoint(state, row, config, signal) {
   const needsSnapshot = config.transport === 'http' ? !row.customServiceUrl && !row.serviceDomain
     : config.transport === 'ssh' ? !row.sshHost : !row.sshHost && !row.customServiceUrl;
-  if (needsSnapshot && !state.lease?.enterprise)
-    row = await snapshot(state.token, row, signal);
+  if (needsSnapshot && !state.lease?.enterprise) row = await snapshot(state.token, row, signal);
   const useHttp = config.transport === 'http' || (config.transport !== 'ssh' && row.customServiceUrl);
-  if (useHttp) {
-    const url = row.customServiceUrl || (row.serviceDomain && 'https://' + row.serviceDomain);
-    if (!url) throw invalid('实例未提供 HTTP 推理地址。');
-    if (config.inferenceKey && config.inferenceKey === state.token) throw invalid('推理密钥不能与开发者 Token 相同。');
-    return httpInference(url, config.inferenceKey, recipe, payload, signal);
-  }
-  for (let i = 0; ; i++) {
-    try { return await sshInference(row, recipe, payload, config, signal, state.token); }
+  if (!useHttp) return { row };
+  const url = row.customServiceUrl || (row.serviceDomain && 'https://' + row.serviceDomain);
+  if (!url) throw invalid('实例未提供 HTTP 推理地址。');
+  if (config.inferenceKey?.trim() === state.token) throw invalid('推理密钥不能与开发者 Token 相同。');
+  return { url, key: config.inferenceKey };
+}
+
+function connect(endpoint, state, config, signal, action) {
+  return endpoint.row
+    ? withSshTunnel(endpoint.row, config, signal, state.token, action)
+    : action(endpoint, signal);
+}
+
+async function probe(remote, signal) {
+  for (let retry = 0; ; retry++) {
+    try { return await probeComfy(remote, signal); }
     catch (err) {
-      if (err.code !== 'AUTODL_SSH_CONNECT' || !state.lease || i >= 3) throw err;
+      if (err.code !== 'AUTODL_COMFY_NETWORK' || retry >= 3) throw err;
       await wait(signal);
     }
   }
 }
 
-export function run(account, recipe, body, config = {}, ctx = {}) {
-  const payload = inputs(recipe, body);
+const processing = remote => ({ status: 202, remote, state: 'processing', body: { status: 'processing' } });
+
+async function idleLease(state, idle) {
+  if (!state.lease) return;
+  if (idle === 0) await release(state);
+  else schedule(state, idle);
+}
+
+function clearPending(state) {
+  clearTimeout(state.pending?.timer);
+  state.pending = null;
+}
+
+function keepPending(state, job, seconds) {
+  state.pending = job;
+  job.timer = setTimeout(() => {
+    enqueue(state, async () => {
+      if (state.pending !== job) return;
+      clearPending(state);
+      // 有期限的租约避免调用方不再轮询时让插件启动的实例一直计费。
+      await idleLease(state, job.idle);
+    }).catch(() => console.warn('AutoDL 异步任务超时后关机失败，请核对控制台。'));
+  }, seconds * 1000);
+  job.timer.unref();
+}
+
+async function poll(state, account, recipe, remote, signal) {
+  const job = state.pending;
+  if (!job || job.remote !== remote || job.recipe !== recipe.id || job.accountId !== account.id)
+    throw new AutoDLError('TASK_UNKNOWN', '未找到该账号的在途任务，禁止重新提交。', 404);
+  let output;
+  try {
+    output = await connect(job.endpoint, state, job.config, signal,
+      (endpoint, active) => readComfy(endpoint, recipe, job.id, active));
+  } catch (err) {
+    if (signal.aborted || ['AUTODL_COMFY_NETWORK', 'AUTODL_SSH_CONNECT'].includes(err.code) ||
+        (err.code === 'AUTODL_COMFY_HTTP' && err.status === 503)) return processing(remote);
+    clearPending(state);
+    await idleLease(state, job.idle);
+    throw err;
+  }
+  if (!output) return processing(remote);
+  clearPending(state);
+  try { await idleLease(state, job.idle); }
+  catch { console.warn('AutoDL 已生成结果，关机未确认，请核对控制台。'); }
+  return output;
+}
+
+export function run(account, recipe, body, config = {}, ctx = {}, req = {}) {
+  const key = keyFor(account);
+  const current = accounts.get(key);
+  if (req.task) {
+    if (!current || typeof req.remote !== 'string')
+      throw new AutoDLError('TASK_UNKNOWN', '未找到该账号的在途任务，禁止重新提交。', 404);
+    const signal = AbortSignal.any([AbortSignal.timeout(45000), current.abort.signal, ...(ctx.signal ? [ctx.signal] : [])]);
+    return enqueue(current, () => poll(current, account, recipe, req.remote, signal));
+  }
+
+  const payload = prepareInputs(recipe, body);
   const base = normalizeUrl(account.baseUrl);
   const { idle, minimum, mode } = validate(config);
   if (mode === 'http-direct' && base === API) throw invalid('仅直连 HTTP 模式需要在 API 账号中填写独立推理服务地址。');
   if (mode === 'reuse-only' && base !== API) throw invalid('仅复用开机实例模式需要使用默认 AutoDL API 地址。');
   if (base === API && config.transport !== 'http') normalizeHfMirror(config.hfMirror);
-  if (recipe.quantization && config.quantization && !recipe.quantization.includes(config.quantization))
-    throw invalid('H3 仅支持 INT8 或 GGUF。');
-  const key = keyFor(account);
-  let state = accounts.get(key);
-  if (!state) {
-    state = { key, token: account.apiKey.trim(), store: ctx.store, tail: Promise.resolve(), abort: new AbortController() };
-    accounts.set(key, state);
-  }
-  const deadline = AbortSignal.timeout(recipe.timeoutSeconds * 1000);
+  const media = recipe.async || (base === API && config.transport === 'ssh') ? comfyMedia(payload) : undefined;
+  const quantization = config.quantization ?? 'INT8';
+  if (recipe.quantization && !recipe.quantization.includes(quantization))
+    throw invalid('MiniMax H3 仅支持 INT8、GGUF 或 FP8。');
+
+  const state = current || { key, token: account.apiKey.trim(), store: ctx.store, tail: Promise.resolve(), abort: new AbortController() };
+  accounts.set(key, state);
+  const deadline = AbortSignal.timeout(Math.min(recipe.timeoutSeconds, 155) * 1000);
   const signal = AbortSignal.any([deadline, state.abort.signal, ...(ctx.signal ? [ctx.signal] : [])]);
   return enqueue(state, async () => {
     signal.throwIfAborted();
+    if (state.pending) {
+      const job = state.pending;
+      if (req.runId && job.runId === req.runId && job.recipe === recipe.id && job.accountId === account.id)
+        return processing(job.remote);
+      throw new AutoDLError('BUSY', '该账号已有待完成的 ComfyUI 任务，请先轮询结果。', 409);
+    }
     if (state.lease) {
       clearTimeout(state.lease.timer);
       state.lease.timer = null;
     }
+
+    let submitted = false;
     try {
-      if (base !== API) {
+      let endpoint;
+      let instanceUuid = 'direct';
+      if (base === API) {
+        await recover(state, signal);
+        const row = await acquire(state, recipe, config, minimum, signal);
+        instanceUuid = row.uuid;
+        if (typeof instanceUuid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(instanceUuid))
+          throw invalid('实例 UUID 无效。');
+        endpoint = await managedEndpoint(state, row, config, signal);
+      } else {
         if (state.lease) await release(state);
-        return await httpInference(base, account.apiKey, recipe, payload, signal);
+        endpoint = { url: base.replace(/\/v1$/i, ''), key: account.apiKey };
       }
-      await recover(state, signal);
-      const row = await acquire(state, recipe, config, minimum, signal);
-      signal.throwIfAborted();
-      const output = await infer(state, row, recipe, payload, config, signal);
-      signal.throwIfAborted();
-      if (state.lease) {
-        if (idle === 0) await release(state);
-        else schedule(state, idle);
-      }
+      const output = await connect(endpoint, state, config, signal, async (remote, active) => {
+        const comfy = await probe(remote, active);
+        if (!comfy && !recipe.async && !endpoint.row)
+          return httpInference(remote.url, remote.key, recipe, inputs(recipe, body), active);
+        if (!comfy) throw new AutoDLError('COMFY_ENDPOINT', '推理地址未提供 ComfyUI API。', 502);
+        const id = await submitComfy(remote, recipe, payload, quantization, active, media);
+        submitted = true;
+        if (!recipe.async) return waitComfy(remote, recipe, id, active);
+        // 保存实例与连接方式，轮询只访问原实例，不进入调度或余额检查。
+        const remoteId = instanceUuid + ':' + id;
+        keepPending(state, { remote: remoteId, id, endpoint, config, idle,
+          recipe: recipe.id, accountId: account.id, runId: req.runId }, recipe.timeoutSeconds);
+        return processing(remoteId);
+      });
+      if (!state.pending) await idleLease(state, idle);
       return output;
     } catch (err) {
-      if (state.lease && err.code !== 'AUTODL_STOP_FAILED') await release(state);
-      throw err;
+      const preventReplay = submitted || err.retryable === false;
+      let error = err;
+      try {
+        if (state.lease && err.code !== 'AUTODL_STOP_FAILED') await release(state);
+      } catch (stopError) { error = stopError; }
+      if (error.code !== 'AUTODL_STOP_FAILED') {
+        if (deadline.aborted) error = new AutoDLError('TIMEOUT', 'AutoDL 请求超过单次执行时限。', 504);
+        else if (signal.aborted) error = new AutoDLError('CANCELLED', 'AutoDL 请求已取消。', 499);
+      }
+      if (preventReplay) error.retryable = false;
+      throw error;
     }
-  }).catch(err => {
-    if (err.code === 'AUTODL_STOP_FAILED') throw err;
-    if (deadline.aborted) throw new AutoDLError('TIMEOUT', 'AutoDL 任务超过配方时限。', 504);
-    if (signal.aborted) throw new AutoDLError('CANCELLED', 'AutoDL 任务已取消。', 499);
-    throw err;
   });
 }
+
 
 export async function shutdown(account) {
   const states = account ? [accounts.get(keyFor(account))].filter(Boolean) : [...accounts.values()];
   await Promise.all(states.map(state => {
     state.abort.abort();
-    return enqueue(state, () => release(state));
+    return enqueue(state, () => {
+      clearPending(state);
+      return release(state);
+    });
   }));
 }
 

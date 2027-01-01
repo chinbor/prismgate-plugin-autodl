@@ -104,6 +104,7 @@ export function normalizeInstance(row) {
     gpuSpecUuid: spec,
     gpuNum: Number(r.req_gpu_amount ?? r.gpu_num ?? r.gpuNum ?? 1),
     vramGb: Number(r.vram_gb ?? r.vramGb ?? 0),
+    ramGb: Number(r.ram_gb ?? r.ramGb ?? 0),
     sshHost: r.proxy_host || r.ssh_host || r.sshHost || ssh?.[3],
     sshPort: Number(r.ssh_port || r.sshPort || ssh?.[1] || 22),
     sshUser: r.ssh_user || r.ssh_username || r.sshUser || ssh?.[2] || 'root',

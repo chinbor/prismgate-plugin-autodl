@@ -1,120 +1,81 @@
 [
   {
-    "id": "flux-dev",
-    "title": "FLUX.1-dev 生图",
-    "category": "image",
-    "computeTier": "RTX 4090",
-    "minVramGb": 24,
-    "preferredGpus": [
-      "RTX 4090"
-    ],
-    "timeoutSeconds": 240,
-    "samplePrompt": "云海上的棱镜建筑，黄昏金色逆光，广角摄影",
-    "defaultImageUuid": "",
-    "input": "提示词 / 尺寸",
-    "repo": "black-forest-labs/FLUX.1-dev",
-    "steps": 28,
-    "guidance": 3.5,
-    "size": "1024x1024"
-  },
-  {
-    "id": "flux-schnell",
-    "title": "FLUX.1-schnell 极速生图",
-    "category": "image",
-    "computeTier": "RTX 3090 / RTX 4090",
-    "minVramGb": 24,
-    "preferredGpus": [
-      "RTX 3090",
-      "RTX 4090"
-    ],
-    "timeoutSeconds": 120,
-    "samplePrompt": "磨砂桌面上的蓝色玻璃立方体，霓虹反光",
-    "defaultImageUuid": "",
-    "input": "提示词 / 尺寸",
-    "repo": "black-forest-labs/FLUX.1-schnell",
-    "steps": 4,
-    "guidance": 0,
-    "size": "1024x1024"
-  },
-  {
-    "id": "sdxl-turbo",
-    "title": "SDXL Turbo 快速生图",
-    "category": "image",
-    "computeTier": "RTX 3090",
-    "minVramGb": 8,
-    "preferredGpus": [
-      "RTX 3090"
-    ],
-    "timeoutSeconds": 120,
-    "samplePrompt": "雨夜街头的复古咖啡馆，胶片质感",
-    "defaultImageUuid": "",
-    "input": "提示词 / 尺寸",
-    "repo": "stabilityai/sdxl-turbo",
-    "steps": 1,
-    "guidance": 0,
-    "size": "512x512"
-  },
-  {
-    "id": "wan2.1-t2v",
-    "title": "Wan2.1 文生视频",
+    "id": "minimax-h3",
+    "title": "MiniMax H3",
     "category": "video",
-    "computeTier": "RTX 4090 / A100",
-    "minVramGb": 12,
-    "preferredGpus": [
-      "RTX 4090",
-      "A100"
-    ],
-    "timeoutSeconds": 480,
-    "samplePrompt": "海浪轻拍礁石，镜头平稳推进，金色日落",
-    "defaultImageUuid": "",
-    "input": "提示词 / 时长",
-    "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
-    "steps": 30,
-    "guidance": 5,
-    "size": "832x480",
-    "fps": 16,
-    "frameStride": 4
-  },
-  {
-    "id": "ltx-video",
-    "title": "LTX-Video 轻量生视频",
-    "category": "video",
-    "computeTier": "RTX 3090 / RTX 4090",
-    "minVramGb": 16,
-    "preferredGpus": [
-      "RTX 3090",
-      "RTX 4090"
-    ],
-    "timeoutSeconds": 300,
-    "samplePrompt": "透明玻璃棱镜缓慢旋转，折射出彩虹光斑",
-    "defaultImageUuid": "",
-    "input": "提示词 / 时长",
-    "repo": "Lightricks/LTX-Video",
-    "steps": 30,
-    "guidance": 3,
-    "size": "768x512",
-    "fps": 24,
-    "frameStride": 8
-  },
-  {
-    "id": "minimax-h3-quant",
-    "title": "MiniMax-H3 INT8 / GGUF 数字人口播与视频",
-    "category": "video",
-    "computeTier": "RTX 4090 / L40S / A100",
-    "minVramGb": 24,
-    "preferredGpus": [
-      "RTX 4090",
-      "L40S",
-      "A100"
+    "minRamGb": 64,
+    "async": true,
+    "license": "MiniMax-H3-Community",
+    "blockedRegions": [
+      "US",
+      "EU",
+      "UK",
+      "KR"
     ],
     "timeoutSeconds": 600,
-    "samplePrompt": "原创数字主持人面对镜头，微笑介绍今天的天气，口型自然",
-    "defaultImageUuid": "",
-    "input": "提示词 / 参考图 / 音频",
-    "adapter": "prismgate_h3",
+    "steps": 4,
+    "loraVersion": "v1.2",
+    "maxDurationSec": 12,
+    "referenceSteps": 8,
     "quantization": [
       "INT8",
-      "GGUF"
-    ]
+      "GGUF",
+      "FP8"
+    ],
+    "size": "640x640",
+    "samplePrompt": "主持人面对镜头自然说话，保持构图与人物形象。",
+    "input": "提示词 / 参考图 / 可选参考音频或尾帧",
+    "computeTier": "RTX 4090D 24GB",
+    "minVramGb": 24,
+    "preferredGpus": [
+      "RTX 4090D",
+      "RTX 4090"
+    ],
+    "adapter": "comfyui",
+    "defaultImageUuid": ""
+  },
+  {
+    "id": "qwen-image-edit",
+    "title": "Qwen-Image-Edit",
+    "category": "image",
+    "minRamGb": 48,
+    "async": false,
+    "license": "Apache-2.0",
+    "blockedRegions": [],
+    "timeoutSeconds": 150,
+    "steps": 4,
+    "size": "1024x1024",
+    "samplePrompt": "保留人物形象，将背景改成清晨的街道。",
+    "input": "提示词 / 参考图",
+    "computeTier": "RTX 4090D 24GB",
+    "minVramGb": 24,
+    "preferredGpus": [
+      "RTX 4090D",
+      "RTX 4090"
+    ],
+    "adapter": "comfyui",
+    "defaultImageUuid": ""
+  },
+  {
+    "id": "wan2.2-i2v-a14b",
+    "title": "Wan2.2 I2V-A14B",
+    "category": "video",
+    "minRamGb": 48,
+    "async": true,
+    "license": "Apache-2.0",
+    "blockedRegions": [],
+    "timeoutSeconds": 600,
+    "steps": 4,
+    "size": "640x640",
+    "samplePrompt": "镜头缓缓推近，保持主体与画面风格一致。",
+    "input": "提示词 / 首帧 / 时长",
+    "computeTier": "RTX 4090D 24GB",
+    "minVramGb": 24,
+    "preferredGpus": [
+      "RTX 4090D",
+      "RTX 4090"
+    ],
+    "adapter": "comfyui",
+    "defaultImageUuid": ""
   }
 ]

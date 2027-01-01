@@ -8,12 +8,12 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import pluginFactory, { configFor, readAccountInfo } from '../index.mjs';
-import { normalizeHfMirror, sshEnvironment, sshFailure, sshInference, sshJob, stderrTail } from '../inference.mjs';
+import { normalizeHfMirror, sshEnvironment, sshFailure, stderrTail, withSshTunnel } from '../inference.mjs';
 
 const manifest = JSON.parse(readFileSync(new URL('../prism-plugin.json', import.meta.url), 'utf8'));
 const account = { id: 'example', apiKey: 'fake-developer-token' };
-const request = { model: 'sdxl-turbo', prompt: '山中雨夜' };
-const instance = { uuid: '12345678-aaaa-bbbb-cccc-123456789012', gpu_name: 'RTX 3090', price: 1250 };
+const request = { model: 'qwen-image-edit', prompt: '山中雨夜', image: 'reference.png' };
+const instance = { uuid: '12345678-aaaa-bbbb-cccc-123456789012', gpu_name: 'RTX 4090D', price: 1250 };
 const context = entries => ({ store: { read: key => entries[key] } });
 const createPlugin = () => pluginFactory({ provider: ({ id }) => ({ id }) });
 const ok = data => Response.json({ code: 'success', data });
@@ -23,12 +23,12 @@ test('清单声明 11 项标准配置、选项和默认值', async () => {
   const fields = Object.fromEntries(manifest.configSchema.map(field => [field.key, field]));
   assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.default])), {
     executionMode: 'auto', instanceUuid: '', idleAutoStopSec: 300, minBalance: 1, autoCreate: false,
-    gpuSpecUuid: '', imageUuid: '', transport: 'ssh', quantization: 'GGUF', hfMirror: 'https://hf-mirror.com',
+    gpuSpecUuid: '', imageUuid: '', transport: 'ssh', quantization: 'INT8', hfMirror: 'https://hf-mirror.com',
     keyOnly: false,
   });
   assert.deepEqual(fields.executionMode.options.map(o => o.value), ['reuse-only', 'auto', 'http-direct']);
   assert.deepEqual(fields.transport.options.map(o => o.value), ['ssh', 'http']);
-  assert.deepEqual(fields.quantization.options.map(o => o.value), ['GGUF', 'INT8']);
+  assert.deepEqual(fields.quantization.options.map(o => o.value), ['INT8', 'GGUF', 'FP8']);
   assert.equal(fields.idleAutoStopSec.min, 0);
   assert.equal(fields.idleAutoStopSec.max, 86400);
   if (process.env.PG_AUTODL_SDK_VALIDATION) {
@@ -81,6 +81,7 @@ test('仅复用模式可用短 UUID 绑定在线实例且拒绝歧义', async t 
   const rows = [{ ...instance, status: 'running', custom_service_url: 'https://inference.example' }];
   const fetch = t.mock.method(globalThis, 'fetch', async url => {
     if (url.endsWith('/instance/pro/list')) return ok(rows);
+    if (url.endsWith('/system_stats')) return new Response(null, { status: 404 });
     assert.equal(url, 'https://inference.example/v1/images/generations');
     return media();
   });
@@ -89,16 +90,17 @@ test('仅复用模式可用短 UUID 绑定在线实例且拒绝歧义', async t 
     'plugin-config/autodl': { executionMode: 'reuse-only', transport: 'http', instanceUuid: '12345678', idleAutoStopSec: 0 },
   });
   assert.equal((await createPlugin().execute(ctx, request)).status, 200);
-  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(fetch.mock.callCount(), 3);
   rows.push({ ...instance, uuid: '12345678-other', status: 'shutdown' });
   const response = await createPlugin().execute(ctx, request);
   assert.equal(response.status, 400);
   assert.match(response.body.error, /短 UUID 匹配到多台/);
-  assert.equal(fetch.mock.callCount(), 3);
+  assert.equal(fetch.mock.callCount(), 4);
 });
 
 test('仅直连 HTTP 模式拒绝开发者地址，既有自定义地址仍可用', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/system_stats')) return new Response(null, { status: 404 });
     assert.equal(url, 'https://inference.example/v1/images/generations');
     assert.equal(options.headers.Authorization, 'Bearer service-secret');
     return media();
@@ -108,7 +110,7 @@ test('仅直连 HTTP 模式拒绝开发者地址，既有自定义地址仍可�
   assert.equal((await createPlugin().execute(context({ ...standard, 'ext-accounts/autodl': [account] }), request)).status, 400);
   assert.equal((await createPlugin().execute(context({ ...standard, 'ext-accounts/autodl': [direct] }), request)).status, 200);
   assert.equal((await createPlugin().execute(context({ 'ext-accounts/autodl': [direct] }), request)).status, 200);
-  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal(fetch.mock.callCount(), 4);
 });
 
 test('余额低于安全水位时拒绝唤醒关机实例', async t => {
@@ -140,14 +142,14 @@ test('账户查询只读，显示两种实例状态、GPU、短 UUID 和时价',
   assert.equal(info.runtimeCount, 1);
   assert.equal(info.quotaState, 'low');
   assert.match(info.note, /余额 ¥1.25，代金券 ¥2，累计消费 ¥3.5/);
-  assert.match(info.note, /在线 1 台 \(RTX 3090 · 12345678 · ¥1.25\/小时\)/);
-  assert.match(info.note, /已关机 1 台 \(RTX 3090 · 87654321 · 时价未知\)/);
+  assert.match(info.note, /在线 1 台 \(RTX 4090D · 12345678 · ¥1.25\/小时\)/);
+  assert.match(info.note, /已关机 1 台 \(RTX 4090D · 87654321 · 时价未知\)/);
   assert.equal(info.instances[0].uuid, instance.uuid);
   assert.doesNotMatch(JSON.stringify(info), /sensitive/);
   assert.equal(fetch.mock.callCount(), 2);
 });
 
-test('Hugging Face 仅接受 HTTPS 域名，远端脚本在导入模型前设置 HF_ENDPOINT', () => {
+test('Hugging Face 仅接受 HTTPS 域名', () => {
   for (const endpoint of ['http://mirror.example', 'https://user:pass@mirror.example', 'https://mirror.example/path',
     'https://mirror.example?q=abc', 'https://mirror.example#abc', 'https://mirror.example:443',
     'https://mirror.example/\n', 'https://mirror.example\\x', 'https://127.0.0.1', 'https://-bad.example',
@@ -156,12 +158,7 @@ test('Hugging Face 仅接受 HTTPS 域名，远端脚本在导入模型前设置
   }
   assert.equal(normalizeHfMirror('https://Mirror.example/'), 'https://mirror.example');
   assert.equal(normalizeHfMirror(''), 'https://huggingface.co');
-  const script = sshJob({ category: 'image' }, { prompt: '测试提示词' }, {});
-  const encoded = /base64\.b64decode\("([^"]+)"\)/.exec(script)[1];
-  const job = JSON.parse(Buffer.from(encoded, 'base64'));
-  assert.equal(job.hfEndpoint, 'https://hf-mirror.com');
-  assert.equal(job.payload.prompt, '测试提示词');
-  assert.ok(script.indexOf('os.environ["HF_ENDPOINT"] = job["hfEndpoint"]') < script.indexOf('import torch'));
+
 });
 
 test('SSH 诊断只保留最新 8 KiB、提取最后关键行并屏蔽凭据', () => {
@@ -192,17 +189,28 @@ test('SSH 非零退出同时返回脱敏中文错误和记录诊断摘要', asyn
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
   });
   const row = { sshHost: 'worker.autodl.com', sshPort: 22, sshUser: 'root', sshPassword: 'fake-ssh-password' };
-  const spawn = t.mock.method(childProcess, 'spawn', () => child);
+  child.kill = () => {};
+  const spawn = t.mock.method(childProcess, 'spawn', (cmd, args, options) => {
+    assert.equal(cmd, 'ssh');
+    assert.equal(options.windowsHide, true);
+    assert.ok(args.includes('-N'));
+    assert.match(args[args.indexOf('-L') + 1], /^127\.0\.0\.1:\d+:127\.0\.0\.1:8188$/);
+    assert.ok(!args.includes(row.sshPassword));
+    assert.equal(options.env.PRISMGATE_AUTODL_PASSWORD, row.sshPassword);
+    queueMicrotask(() => {
+      child.stderr.end('Permission denied: fake-ssh-password, Authorization: Bearer fake-token');
+      child.emit('close', 255);
+    });
+    return child;
+  });
   const error = t.mock.method(console, 'error', () => {});
   syncBuiltinESMExports();
   try {
-    const result = sshInference(row, { category: 'image' }, { prompt: '测试' }, {});
-    child.stderr.end("Traceback: fake-ssh-password, Authorization: Bearer fake-token\nModuleNotFoundError: No module named 'diffusers'");
-    child.emit('close', 1);
-    await assert.rejects(result, { code: 'AUTODL_PYTHON', message: /缺少 Python 模块.*ModuleNotFoundError: diffusers/ });
+    await assert.rejects(withSshTunnel(row, {}, AbortSignal.timeout(2000), 'fake-token', () => assert.fail()),
+      { code: 'AUTODL_SSH_CONNECT', message: /权限不足.*Permission denied/ });
     assert.equal(error.mock.callCount(), 1);
     const [summary] = error.mock.calls[0].arguments;
-    assert.match(summary, /退出码 1.*ModuleNotFoundError: diffusers/);
+    assert.match(summary, /退出码 255.*Permission denied/);
     assert.doesNotMatch(summary, /fake-ssh-password|fake-token/);
   } finally {
     spawn.mock.restore();
@@ -238,5 +246,29 @@ test('SSH askpass 可从空格、中文、百分号和井号路径加载', () =>
     assert.equal(result.stdout, 'fake-password\n');
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('AutoDL 限流和无库存使用标准账号级故障转移', async t => {
+  let unavailable = 'rate';
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/list')) return unavailable === 'rate'
+      ? Response.json({ message: 'rate limit' }, { status: 429 }) : ok([]);
+    if (url.endsWith('/balance')) return ok({ assets: 10000 });
+    assert.match(url, /\/create$/);
+    return Response.json({ message: 'out of stock' }, { status: 409 });
+  });
+  const ctx = context({
+    'ext-accounts/autodl': [account],
+    'plugin-config/autodl': { autoCreate: true, imageUuid: 'comfy', gpuSpecUuid: '4090D' },
+  });
+  const plugin = createPlugin();
+  for (const [value, code] of [['rate', 'AUTODL_RATE_LIMITED'], ['stock', 'AUTODL_NO_STOCK']]) {
+    unavailable = value;
+    const response = await plugin.execute(ctx, request);
+    assert.equal(response.status, 429);
+    assert.equal(response.retryable, true);
+    assert.equal(response.cooldownScope, 'account');
+    assert.equal(response.body.code, code);
   }
 });

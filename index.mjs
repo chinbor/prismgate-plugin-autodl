@@ -68,7 +68,15 @@ const FAILOVER_COOLDOWN_MS = {
   AUTODL_NO_STOCK: 120000,
 };
 
-function failure(err) {
+function failure(err, task = false) {
+  if (task || err.retryable === false) {
+    const known = err instanceof AutoDLError;
+    return { status: known ? err.status : 502, retryable: false, state: 'failed', body: {
+      code: known ? err.code : 'AUTODL_FAILURE',
+      error: known ? err.message : '请求中断或响应无效，请检查服务和 AutoDL 控制台。',
+      retryable: false,
+    } };
+  }
   if (err instanceof AutoDLError) {
     const retryAfterMs = FAILOVER_COOLDOWN_MS[err.code];
     if (retryAfterMs) {
@@ -142,17 +150,18 @@ export default ({ provider }) => {
     async execute(ctx, req = {}) {
       const body = req.body || req;
       const recipe = recipes.find(r => r.id === (req.model || body.model));
-      if (!recipe) return failure(new AutoDLError('UNKNOWN_MODEL', '未知的 AutoDL 模型。', 400));
+      if (!recipe) return failure(new AutoDLError('UNKNOWN_MODEL', '未知的 AutoDL 模型。', 400), req.task);
       const account = enabled(ctx, req.accountId)[0];
       if (!account || ctx.store.read('stopped'))
-        return failure(new AutoDLError('ACCOUNT_REQUIRED', '请启用插件并配置 AutoDL 开发者 Token 或推理服务账号。', 401));
-      try { return await run(account, recipe, body, configFor(ctx, account, recipe), ctx); }
-      catch (err) { return failure(err); }
+        return failure(new AutoDLError('ACCOUNT_REQUIRED', '请启用插件并配置 AutoDL 开发者 Token 或推理服务账号。', 401), req.task);
+      try { return await run(account, recipe, body, configFor(ctx, account, recipe), ctx, req); }
+      catch (err) { return failure(err, req.task); }
     },
     async testModel(ctx, args = {}) {
       const start = Date.now();
       const recipe = recipes.find(r => r.id === args.model);
       const response = await this.execute(ctx, { ...args, prompt: args.prompt || recipe?.samplePrompt });
+      if (response.status === 202) return { ok: true, state: response.state, remote: response.remote, text: '已提交，等待生成。', elapsed_ms: Date.now() - start };
       const { images = [], videos = [], error } = response.body;
       return {
         ok: response.status === 200, text: error ? '' : '已生成 ' + (images.length + videos.length) + ' 个媒体文件',

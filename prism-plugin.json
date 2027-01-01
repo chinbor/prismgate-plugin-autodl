@@ -1,6 +1,6 @@
 {
   "id": "autodl",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
@@ -12,7 +12,7 @@
     "image",
     "video"
   ],
-  "summary": "全自动云端 GPU 算力与多模态创作引擎。复用、唤醒或按需创建 AutoDL Pro 实例，支持独立推理服务和企业弹性部署。",
+  "summary": "调度 AutoDL GPU 实例，使用常驻 ComfyUI 进行图像编辑与异步视频生成。",
   "riskNote": "唤醒及新建会计费，关机后存储仍可能收费",
   "notices": [
     "开发者 Token 仅填入默认地址账号，直连需使用服务自己的密钥。",
@@ -44,7 +44,7 @@
       "versionArgs": [
         "-V"
       ],
-      "hint": "通过实例内 Python 推理时需要 OpenSSH。"
+      "hint": "经 SSH 转发访问实例内 ComfyUI 时需要 OpenSSH。"
     }
   ],
   "configSchema": [
@@ -121,7 +121,7 @@
       "label": "实例推理协议",
       "type": "select",
       "default": "ssh",
-      "description": "选择通过 SSH 启动远端 Python，或向实例的 HTTP 推理服务发送请求。",
+      "description": "经 SSH 访问实例回环地址上的 ComfyUI，或使用已配置的 HTTP 服务地址。",
       "options": [
         {
           "value": "ssh",
@@ -137,16 +137,20 @@
       "key": "quantization",
       "label": "MiniMax-H3 量化格式",
       "type": "select",
-      "default": "GGUF",
-      "description": "选择镜像或服务支持的量化格式。",
+      "default": "INT8",
+      "description": "MiniMax H3 默认 INT8 ConvRot。GGUF 需要镜像安装带 H3 支持的 ComfyUI-GGUF。",
       "options": [
+        {
+          "value": "INT8",
+          "label": "INT8"
+        },
         {
           "value": "GGUF",
           "label": "GGUF"
         },
         {
-          "value": "INT8",
-          "label": "INT8"
+          "value": "FP8",
+          "label": "FP8"
         }
       ]
     },
@@ -155,7 +159,7 @@
       "label": "Hugging Face 镜像",
       "type": "string",
       "default": "https://hf-mirror.com",
-      "description": "仅接受 HTTPS 域名。留空使用 Hugging Face 官方源。"
+      "description": "准备 ComfyUI 镜像时使用的 HTTPS 镜像地址。常驻进程需在启动前配置 HF_ENDPOINT。留空表示官方源。"
     },
     {
       "key": "keyOnly",

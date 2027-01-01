@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { win32 } from 'node:path';
@@ -22,7 +23,7 @@ export function inputs(recipe, body) {
   if (typeof value !== 'string' || !value.trim()) throw new AutoDLError('EMPTY_PROMPT', '缺少提示词。', 400);
   const prompt = value.trim();
   if (recipe.category === 'image')
-    return { model: recipe.id, prompt, size: body.size || recipe.size, n: body.n ?? 1, response_format: body.response_format };
+    return { model: recipe.id, prompt, size: body.size || recipe.size, n: body.n ?? 1, response_format: body.response_format, image: body.image ?? body.image_url };
   return {
     model: recipe.id, prompt, duration: body.duration, aspect_ratio: body.aspect_ratio, size: body.size,
     image: body.image || body.image_url, audio: body.audio || body.audio_url,
@@ -134,58 +135,6 @@ export function sshFailure(code, stderr, secrets = []) {
     : { label: 'Python', hint: '云端推理失败，请检查镜像依赖、模型权限和显存。' });
 }
 
-export function sshJob(recipe, payload, config) {
-  const quantization = config.quantization || 'GGUF';
-  if (recipe.quantization && !recipe.quantization.includes(quantization))
-    throw new AutoDLError('CONFIG', 'H3 仅支持 INT8 或 GGUF。', 400);
-  const job = { recipe, payload, quantization, hfEndpoint: normalizeHfMirror(config.hfMirror) };
-  return python.replace('JOB_BASE64', Buffer.from(JSON.stringify(job)).toString('base64'));
-}
-
-// 提示词等数据编码为单行，永远不会成为 Python 语句或 SSH 命令参数。
-export const python = String.raw`
-import os, json, base64, io, contextlib, tempfile
-cache = "/root/autodl-tmp/prismgate-cache"
-os.makedirs(cache, exist_ok=True)
-os.environ.update(HF_HOME=cache, HF_HUB_CACHE=cache+"/hub", TORCH_HOME=cache+"/torch")
-job = json.loads(base64.b64decode("JOB_BASE64"))
-os.environ["HF_ENDPOINT"] = job["hfEndpoint"]
-r, p = job["recipe"], job["payload"]
-with contextlib.redirect_stdout(__import__("sys").stderr):
-    if r.get("adapter") == "prismgate_h3":
-        from prismgate_h3 import generate
-        media = generate(p, cache_dir=cache, quantization=job["quantization"])
-        if not isinstance(media, bytes) or not media:
-            raise ValueError("expected MP4 bytes")
-    else:
-        import torch
-        from diffusers import DiffusionPipeline
-        from diffusers.utils import export_to_video
-        video = r["category"] == "video"
-        w, h = map(int, (p.get("size") or r["size"]).split("x"))
-        if not (128 <= w <= 1536 and 128 <= h <= 1536 and w % 8 == h % 8 == 0):
-            raise ValueError("unsupported size")
-        dtype = torch.float16 if r["id"] == "sdxl-turbo" else torch.bfloat16
-        pipe = DiffusionPipeline.from_pretrained(r["repo"], torch_dtype=dtype, cache_dir=cache+"/hub")
-        pipe.enable_model_cpu_offload()
-        args = dict(prompt=p["prompt"], width=w, height=h, num_inference_steps=r["steps"], guidance_scale=r["guidance"])
-        if video:
-            fps, stride = r["fps"], r["frameStride"]
-            args["num_frames"] = int(float(p.get("duration") or 3)*fps / stride)*stride + 1
-            if not 1 < args["num_frames"] <= 161:
-                raise ValueError("unsupported duration")
-            frames = pipe(**args).frames[0]
-            with tempfile.TemporaryDirectory(dir=cache) as tmp:
-                path = export_to_video(frames, os.path.join(tmp, "out.mp4"), fps=fps)
-                with open(path, "rb") as f:
-                    media = f.read()
-        else:
-            out = io.BytesIO()
-            pipe(**args).images[0].save(out, format="PNG")
-            media = out.getvalue()
-print(json.dumps({"b64_json": base64.b64encode(media).decode("ascii")}))
-`;
-
 export function sshEnvironment(source = process.env, platform = process.platform) {
   // Windows 的 Node Worker 区分环境变量大小写，OpenSSH 则需要 Windows 系统目录。
   const windows = platform === 'win32';
@@ -206,51 +155,71 @@ export function sshEnvironment(source = process.env, platform = process.platform
   return env;
 }
 
-export function sshInference(row, recipe, payload, config, signal, token) {
+async function reservePort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const { port } = server.address();
+  await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  return port;
+}
+
+export async function withSshTunnel(row, config, signal, token, action) {
   const { sshHost: host, sshPort: port, sshUser: user, sshPassword } = row;
   if (!/^[a-z0-9][a-z0-9.-]*\.(?:autodl\.com|autodl\.pro|seetacloud\.com)$/i.test(host) ||
       !/^[a-z_][a-z0-9_-]{0,31}$/i.test(user) || !Number.isInteger(port) || port < 1 || port > 65535)
     throw new AutoDLError('SSH_ADDRESS', '缺少可信的 AutoDL SSH 连接信息。');
-  const script = sshJob(recipe, payload, config);
+  const local = await reservePort();
+  signal.throwIfAborted();
   const env = sshEnvironment();
   const password = sshPassword && config.keyOnly !== true;
   if (password) Object.assign(env, {
     SSH_ASKPASS: process.execPath, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'prismgate',
-    // 文件 URL 会编码空格、中文、百分号和井号，避免 NODE_OPTIONS 再次拆分路径。
     NODE_OPTIONS: '--import=' + new URL('./ssh-askpass.mjs', import.meta.url).href,
     ELECTRON_RUN_AS_NODE: '1', PRISMGATE_AUTODL_PASSWORD: sshPassword,
   });
   const auth = password ? ['-o', 'PreferredAuthentications=publickey,password']
     : ['-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey'];
-  const args = ['-F', 'none', '-T', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=12',
-    '-o', 'NumberOfPasswordPrompts=1', ...auth,
-    '-p', String(port), '--', user + '@' + host, 'python3', '-'];
-  return new Promise((resolve, reject) => {
-    const child = spawn('ssh', args, { shell: false, windowsHide: true, env, signal });
-    const chunks = [];
-    let bytes = 0;
-    const stderr = stderrTail();
-    child.stderr.on('data', stderr.append);
-    child.stdin.on('error', () => {}); // SSH 提前退出时由 close 返回状态。
-    child.on('error', () => reject(new AutoDLError('SSH', '无法启动 OpenSSH，请检查 ssh 是否可用。')));
-    child.stdout.on('data', chunk => {
-      bytes += chunk.length;
-      if (bytes > 31 * 1024 * 1024) {
-        child.kill();
-        reject(new AutoDLError('MEDIA_SIZE', 'SSH 返回内容超过 31 MiB。'));
-      } else chunks.push(chunk);
-    });
-    child.on('close', code => {
-      if (code !== 0) {
-        if (signal?.aborted) return reject(signal.reason);
+  const args = ['-F', 'none', '-T', '-N', '-v', '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ConnectTimeout=12', '-o', 'ExitOnForwardFailure=yes', '-o', 'NumberOfPasswordPrompts=1',
+    ...auth, '-L', '127.0.0.1:' + local + ':127.0.0.1:8188', '-p', String(port), '--', user + '@' + host];
+  const child = spawn('ssh', args, { shell: false, windowsHide: true, env, signal, stdio: ['ignore', 'ignore', 'pipe'] });
+  const stderr = stderrTail();
+  const tunnel = new AbortController();
+  try {
+    await new Promise((resolve, reject) => {
+      const finish = error => {
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve();
+      };
+      const timer = setTimeout(() => finish(new AutoDLError('SSH_CONNECT', 'SSH 转发启动超时。')), 16000);
+      child.stderr.on('data', chunk => {
+        stderr.append(chunk);
+        const lines = stderr.read();
+        // OpenSSH 的此日志出现在 bind 之前；等待转发 channel 创建成功。
+        if (lines.includes('new port-listener [port listener]')) finish();
+      });
+      child.on('error', () => {
+        const error = signal.aborted ? signal.reason : new AutoDLError('SSH', '无法启动 OpenSSH，请检查 ssh 是否可用。');
+        tunnel.abort(error);
+        finish(error);
+      });
+      child.on('close', code => {
+        if (tunnel.signal.aborted) return;
         const { label, hint } = sshFailure(code, stderr.read(), [sshPassword, token, config.inferenceKey]);
         const detail = hint + '（' + label + '）';
-        console.error('AutoDL SSH 异常（退出码 ' + code + '）：' + detail);
-        return reject(new AutoDLError(code === 255 ? 'SSH_CONNECT' : 'PYTHON', detail));
-      }
-      try { resolve(result(recipe, JSON.parse(Buffer.concat(chunks).toString()))); }
-      catch (err) { reject(err instanceof AutoDLError ? err : new AutoDLError('NO_MEDIA', 'SSH 未返回有效的媒体结果。')); }
+        const error = new AutoDLError('SSH_CONNECT', detail);
+        tunnel.abort(error);
+        if (!signal.aborted) console.error('AutoDL SSH 异常（退出码 ' + code + '）：' + detail);
+        finish(signal.aborted ? signal.reason : error);
+      });
     });
-    child.stdin.end(script);
-  });
+    return await action({ url: 'http://127.0.0.1:' + local }, AbortSignal.any([signal, tunnel.signal]));
+  } finally {
+    tunnel.abort();
+    child.kill();
+  }
 }

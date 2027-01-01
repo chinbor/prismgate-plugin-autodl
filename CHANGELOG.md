@@ -1,5 +1,11 @@
 # 更新日志
 
+## [2.3.0] - 2027-01-01
+
+- 对外提供三个原子模型 ID。MiniMax H3 根据参考音频选择 8 步 Ref2VA 或 4 步 FL2VA，另提供 Qwen-Image-Edit 和 Wan2.2 I2V-A14B。MiniMax H3 默认 INT8 ConvRot，保留 GGUF 和 FP8。
+- 复用常驻 ComfyUI，支持 SSH 转发和 HTTP 直连。每次提交前释放显存，按实例的 v3 AUTOGROW 元数据连接参考媒体。
+- 视频任务返回 202 后在原账号与实例上轮询，完成后重新计算空闲关机时间。保留账号级故障转移和脱敏 SSH 诊断。
+
 ## [2.2.0] - 2027-01-01
 
 - 接入 PrismGate 标准多账号池故障转移信号：余额低于 `minBalance`（`AUTODL_LOW_BALANCE`，冷却 5 分钟）、GPU 库存不足/售罄（`AUTODL_NO_STOCK`，冷却 2 分钟）及 API 限流（`AUTODL_RATE_LIMITED`，冷却 1 分钟）返回标准 `status: 429, retryable: true, cooldownScope: 'account'`，支持多 AutoDL 账号自动切换；已提交远程推理中断保持不可重试，防止重复计费。
