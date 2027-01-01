@@ -1,6 +1,6 @@
 {
   "name": "@prismgate-community/prismgate-plugin-autodl",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",

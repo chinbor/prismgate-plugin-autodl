@@ -1,5 +1,12 @@
 # 更新日志
 
+## [2.4.0] - 2027-01-01
+
+- `endpoint()` 返回 `execution: 'plugin'`，同时保留 `mode: 'web'`，旧宿主仍可走插件执行。
+- 账户信息返回 `creditsLabel: '余额'`、`creditsCurrency: '¥'` 与 `identityMissingHint: '未识别当前 AutoDL 账号'`。当前清单校验尚未接受对应新字段，因此先由运行时声明。
+- 配置优先读取 `ctx.config.get()`，没有该方法时回落 `ctx.getConfig()` 与 `plugin-config/autodl`。
+- 保留三个原子模型、`source: 'live'` 权限证据和常驻 ComfyUI 异步轮询。
+
 ## [2.3.1] - 2027-01-01
 
 - 逐账号校验 AutoDL 钱包，三个原子模型仅对通过校验的账号提供 live 权限证据。

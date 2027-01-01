@@ -23,7 +23,10 @@ export const guides = () => [{
 
 export async function readAccountInfo(ctx, { accountId, profileId, account } = {}) {
   const row = account || (!profileId && enabled(ctx, accountId)[0]);
-  const info = { source: 'AutoDL', checkedAt: Date.now(), quotaState: 'unknown' };
+  const info = {
+    source: 'AutoDL', checkedAt: Date.now(), quotaState: 'unknown',
+    creditsLabel: '余额', creditsCurrency: '¥', identityMissingHint: '未识别当前 AutoDL 账号',
+  };
   if (!row || !isApiAccount(row)) return { ...info, note: '请配置 AutoDL 开发者 Token。' };
   if (normalizeUrl(row.baseUrl) !== API) return { ...info, note: '直连推理服务，未查询 AutoDL 钱包。' };
   const [wallet, rows] = await Promise.all([getWalletBalance(row.apiKey), allProInstances(row.apiKey)]);
@@ -53,7 +56,7 @@ export async function readAccountInfo(ctx, { accountId, profileId, account } = {
 export function configFor(ctx, account, recipe) {
   const legacy = ctx.store.read('autodl-config');
   const local = legacy?.accounts?.[account.id];
-  const standard = ctx.getConfig?.() ?? ctx.store.read('plugin-config/autodl');
+  const standard = ctx.config?.get?.() ?? ctx.getConfig?.() ?? ctx.store?.read?.('plugin-config/autodl');
   // 界面设置优先。旧配置保留按模型、账号和账号下模型覆盖的顺序。
   return {
     ...(legacy ? {} : { autoCreate: false, transport: 'ssh' }),
@@ -133,7 +136,12 @@ export default ({ provider }) => {
         await Promise.all(rows.map(async row => {
           if (!row.enabled || args.pausedAccountIds?.includes(row.id)) return;
           try { row.accountInfo = await readAccountInfo(ctx, { accountId: row.id }); }
-          catch (err) { row.accountInfo = { checkedAt: Date.now(), quotaState: 'unknown', note: failure(err).body.error }; }
+          catch (err) {
+            row.accountInfo = {
+              checkedAt: Date.now(), quotaState: 'unknown', note: failure(err).body.error,
+              creditsLabel: '余额', creditsCurrency: '¥', identityMissingHint: '未识别当前 AutoDL 账号',
+            };
+          }
         }));
       }
       return rows;
@@ -141,8 +149,8 @@ export default ({ provider }) => {
     endpoint(ctx, { accountId } = {}) {
       const account = enabled(ctx, accountId)[0];
       if (!account || ctx.store.read('stopped')) throw Error('请启用插件并配置 AutoDL 账号。');
-      // 网关通过 web 分支回调 execute，普通 HTTP 分支会把推理请求误发到管理 API。
-      return { mode: 'web', accountId: account.id, baseUrl: normalizeUrl(account.baseUrl),
+      // 新宿主按 execution: 'plugin' 回调 execute；保留 mode: 'web' 供旧宿主平滑过渡。
+      return { execution: 'plugin', mode: 'web', accountId: account.id, baseUrl: normalizeUrl(account.baseUrl),
         revision: account.revision };
     },
     async models(ctx, args = {}) {

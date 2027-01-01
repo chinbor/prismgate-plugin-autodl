@@ -60,6 +60,11 @@ test('旧配置保留逐级覆盖，标准配置可覆盖旧配置', () => {
   assert.equal(configFor(storeConfig, account, recipe).executionMode, 'reuse-only');
   assert.equal(configFor({ ...storeConfig, getConfig: () => ({ executionMode: 'http-direct' }) },
     account, recipe).executionMode, 'http-direct');
+  assert.equal(configFor({
+    ...storeConfig,
+    getConfig: () => ({ executionMode: 'http-direct' }),
+    config: { get: () => ({ executionMode: 'reuse-only' }) },
+  }, account, recipe).executionMode, 'reuse-only');
 });
 
 test('仅复用模式不会唤醒、建机或创建企业部署', async t => {
@@ -146,6 +151,9 @@ test('账户查询只读，显示两种实例状态、GPU、短 UUID 和时价',
   assert.match(info.note, /在线 1 台 \(RTX 4090D · 12345678 · ¥1.25\/小时\)/);
   assert.match(info.note, /已关机 1 台 \(RTX 4090D · 87654321 · 时价未知\)/);
   assert.equal(info.instances[0].uuid, instance.uuid);
+  assert.equal(info.creditsLabel, '余额');
+  assert.equal(info.creditsCurrency, '¥');
+  assert.equal(info.identityMissingHint, '未识别当前 AutoDL 账号');
   assert.doesNotMatch(JSON.stringify(info), /sensitive/);
   assert.equal(fetch.mock.callCount(), 2);
 });
@@ -300,7 +308,7 @@ test('endpoint 选择指定账号并交回插件执行，不向网关传递开�
     { ...account, id: 'web', mode: 'web' }, { ...account, id: 'second', revision: 'r2' }] };
   const ctx = context(entries);
   assert.deepEqual(plugin.endpoint(ctx, { accountId: 'second' }),
-    { mode: 'web', baseUrl: 'https://api.autodl.com', accountId: 'second', revision: 'r2' });
+    { execution: 'plugin', mode: 'web', baseUrl: 'https://api.autodl.com', accountId: 'second', revision: 'r2' });
   for (const accountId of ['off', 'web', 'missing']) assert.throws(() => plugin.endpoint(ctx, { accountId }));
   entries.stopped = true;
   assert.throws(() => plugin.endpoint(ctx));
