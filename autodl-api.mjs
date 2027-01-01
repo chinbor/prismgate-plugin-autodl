@@ -12,23 +12,33 @@ export class AutoDLError extends Error {
   }
 }
 
-function unwrap(status, result) {
+function unwrap(status, result, path, token) {
   const code = String(result?.code ?? '');
   if (status >= 200 && status < 300 && /^(success|0|200)$/i.test(code)) return result.data;
   const hint = [code, result?.msg, result?.message].join(' ');
+  const clean = value => String(value ?? '').replaceAll(token.trim(), '[已隐藏]')
+    .replace(/[\r\n]+/g, ' ').trim().slice(0, 300);
+  const detail = [clean(code), clean(result?.msg || result?.message)].filter(Boolean).join(' · ');
+  if (path === PRO + 'create' && status !== 401 &&
+      (status === 403 || /无.*权限|权限不足|拒绝访问|企业认证|permission.?denied|access.?denied|forbidden|enterprise.?cert/i.test(hint)) &&
+      !/invalid.?token|token.*(?:失效|过期|无效)/i.test(hint))
+    throw new AutoDLError('CREATE_FORBIDDEN', '当前账号 AutoDL Pro API 自动建机需企业认证权限（平台返回：' +
+      (detail || 'HTTP ' + status) + '）；个人账号可在 AutoDL 网页端手动开机 4090D 实例，本插件将自动连接复用。', 403);
+  const failure = (kind, message, httpStatus) =>
+    new AutoDLError(kind, message + (detail ? '（平台返回：' + detail + '）' : ''), httpStatus);
   if (/实名|企业认证|real.?name|identity.?verif|enterprise.?cert/i.test(hint))
-    throw new AutoDLError('VERIFICATION_REQUIRED', '请先在 AutoDL 完成实名认证，弹性部署需要企业认证。', 403);
+    throw failure('VERIFICATION_REQUIRED', '请先在 AutoDL 完成实名认证，弹性部署需要企业认证。', 403);
   if (/余额不足|欠费|insufficient.?(balance|fund|money|asset)|balance.*(low|enough|lack|insufficient)|no.?money/i.test(hint) || status === 402)
-    throw new AutoDLError('LOW_BALANCE', 'AutoDL 余额不足，请充值后重试。', 402);
+    throw failure('LOW_BALANCE', 'AutoDL 余额不足，请充值后重试。', 402);
   if (status === 429 || /限流|频率|too.?many.?requests|rate.?limit/i.test(hint))
-    throw new AutoDLError('RATE_LIMITED', 'AutoDL API 请求过于频繁，将尝试切换其他可用账号。', 429);
+    throw failure('RATE_LIMITED', 'AutoDL API 请求过于频繁，将尝试切换其他可用账号。', 429);
   if (/库存不足|售罄|无可用.*卡|out.?of.?stock|no.?available.?gpu|insufficient.?capacity/i.test(hint))
-    throw new AutoDLError('NO_STOCK', '当前区域 GPU 算力库存不足，可切换其他账号或区域重试。', 429);
+    throw failure('NO_STOCK', '当前区域 GPU 算力库存不足，可切换其他账号或区域重试。', 429);
   if (status === 401 || /token|unauth|auth.*fail|invalid.?key|未登录|登录失效|鉴权/i.test(hint))
-    throw new AutoDLError('INVALID_TOKEN', 'AutoDL 开发者 Token 无效或已过期，请在控制台重新获取。', 401);
-  if (status === 403) throw new AutoDLError('FORBIDDEN', 'AutoDL 拒绝访问，请检查认证和接口权限。', 403);
-  if (!result || status >= 500) throw new AutoDLError('NETWORK', 'AutoDL 响应异常，请在控制台检查实例计费状态。');
-  throw new AutoDLError('API_ERROR', 'AutoDL 接口失败（HTTP ' + status + '），请检查可用库存、参数和权限。');
+    throw failure('INVALID_TOKEN', 'AutoDL 开发者 Token 无效或已过期，请在控制台重新获取。', 401);
+  if (status === 403) throw failure('FORBIDDEN', 'AutoDL 拒绝访问，请检查认证和接口权限。', 403);
+  if (!result || status >= 500) throw failure('NETWORK', 'AutoDL 响应异常，请在控制台检查实例计费状态。');
+  throw failure('API_ERROR', 'AutoDL 接口失败（HTTP ' + status + '），请检查可用库存、参数和权限。');
 }
 
 // 官方 snapshot 使用带 JSON body 的 GET，Fetch 标准禁止该组合。
@@ -65,9 +75,9 @@ async function call(token, path, params, signal, method = 'POST') {
     if (method === 'GET' && result?.code === 'RequestParameterIsWrong') {
       const query = new URLSearchParams(params);
       const retry = await fetch(ROOT + path + '?' + query, { headers, signal: deadline, redirect: 'error' });
-      return unwrap(retry.status, await retry.json().catch(() => null));
+      return unwrap(retry.status, await retry.json().catch(() => null), path, token);
     }
-    return unwrap(res.status, result);
+    return unwrap(res.status, result, path, token);
   } catch (err) {
     if (err instanceof AutoDLError) throw err;
     signal?.throwIfAborted();

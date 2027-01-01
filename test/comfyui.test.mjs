@@ -31,7 +31,8 @@ const readyVideo = { status: { completed: true, status_str: 'success' }, outputs
 } };
 const find = (graph, type) => Object.values(graph).find(node => node.class_type === type);
 
-test('只暴露三个原子模型，保留两条 H3 路径及授权和硬件元数据', async () => {
+test('只暴露三个原子模型，保留两条 H3 路径及授权和硬件元数据', async t => {
+  t.mock.method(globalThis, 'fetch', async () => ok({ assets: 1000 }));
   const models = await createPlugin().models(context(entries()));
   assert.deepEqual(models.map(r => [r.id, r.category, r.async, r.license, r.minRamGb, r.blockedRegions]), [
     ['minimax-h3', 'video', true, 'MiniMax-H3-Community', 64, ['US', 'EU', 'UK', 'KR']],

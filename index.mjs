@@ -138,11 +138,25 @@ export default ({ provider }) => {
       }
       return rows;
     },
+    endpoint(ctx, { accountId } = {}) {
+      const account = enabled(ctx, accountId)[0];
+      if (!account || ctx.store.read('stopped')) throw Error('请启用插件并配置 AutoDL 账号。');
+      // 网关通过 web 分支回调 execute，普通 HTTP 分支会把推理请求误发到管理 API。
+      return { mode: 'web', accountId: account.id, baseUrl: normalizeUrl(account.baseUrl),
+        revision: account.revision };
+    },
     async models(ctx, args = {}) {
       const active = enabled(ctx, args.accountId);
-      const ids = ctx.store.read('stopped') ? [] : active.filter(a => !args.pausedAccountIds?.includes(a.id)).map(a => a.id);
+      const candidates = ctx.store.read('stopped') ? [] : active.filter(a => !args.pausedAccountIds?.includes(a.id));
+      const checks = await Promise.allSettled(candidates.map(async account => {
+        if (normalizeUrl(account.baseUrl) !== API) return;
+        await getWalletBalance(account.apiKey, ctx.signal);
+        return account.id;
+      }));
+      const live = checks.flatMap(check => check.status === 'fulfilled' && check.value ? [check.value] : []);
+      const ids = live.length ? live : candidates.map(a => a.id);
       return recipes.map(recipe => ({
-        ...recipe, source: 'capability', offline: !ids.length, accountId: ids[0], accountIds: ids,
+        ...recipe, source: live.length ? 'live' : 'capability', offline: !ids.length, accountId: ids[0], accountIds: ids,
         quotaState: 'unknown', eligibleAccountCount: ids.length, totalAccountCount: active.length,
         unavailableReason: ids.length ? null : 'offline',
       }));

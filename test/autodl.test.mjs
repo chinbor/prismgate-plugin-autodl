@@ -7,6 +7,7 @@ import { mkdirSync, copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { test } from 'node:test';
+import { createProInstance, getWalletBalance } from '../autodl-api.mjs';
 import pluginFactory, { configFor, readAccountInfo } from '../index.mjs';
 import { normalizeHfMirror, sshEnvironment, sshFailure, stderrTail, withSshTunnel } from '../inference.mjs';
 
@@ -271,4 +272,52 @@ test('AutoDL 限流和无库存使用标准账号级故障转移', async t => {
     assert.equal(response.cooldownScope, 'account');
     assert.equal(response.body.code, code);
   }
+});
+
+test('模型权限仅授予钱包校验成功的账号，暂停、直连与无效凭证不能借用权限', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options.headers.Authorization]);
+    return options.headers.Authorization === account.apiKey ? ok({ assets: 0 }) : Response.json({ code: 'InvalidToken' });
+  });
+  const ctx = context({ 'ext-accounts/autodl': [account, { id: 'bad', apiKey: 'expired' },
+    { ...account, id: 'paused' }, { ...account, id: 'direct', baseUrl: 'https://example.org' }] });
+  const plugin = createPlugin();
+  const models = await plugin.models(ctx, { pausedAccountIds: ['paused'] });
+  assert.deepEqual(calls, [account.apiKey, 'expired'].map(key => ['https://api.autodl.com/api/v1/dev/wallet/balance', key]));
+  assert.equal(models.length, 3);
+  for (const model of models) {
+    assert.equal(model.source, 'live');
+    assert.deepEqual(model.accountIds, [account.id]);
+  }
+  for (const accountId of ['bad', 'missing', 'direct'])
+    assert.ok((await plugin.models(ctx, { accountId })).every(model => model.source === 'capability'));
+});
+
+test('endpoint 选择指定账号并交回插件执行，不向网关传递开发者 Token', () => {
+  const plugin = createPlugin();
+  const entries = { 'ext-accounts/autodl': [account, { ...account, id: 'off', enabled: false },
+    { ...account, id: 'web', mode: 'web' }, { ...account, id: 'second', revision: 'r2' }] };
+  const ctx = context(entries);
+  assert.deepEqual(plugin.endpoint(ctx, { accountId: 'second' }),
+    { mode: 'web', baseUrl: 'https://api.autodl.com', accountId: 'second', revision: 'r2' });
+  for (const accountId of ['off', 'web', 'missing']) assert.throws(() => plugin.endpoint(ctx, { accountId }));
+  entries.stopped = true;
+  assert.throws(() => plugin.endpoint(ctx));
+});
+
+test('仅建机权限错误提示企业认证，保留业务码和原文并隐藏凭证', async t => {
+  let msg = '无当前资源访问权限';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'BadRequest', msg }));
+  await assert.rejects(createProInstance(account.apiKey, {}), {
+    code: 'AUTODL_CREATE_FORBIDDEN', status: 403,
+    message: /企业认证权限（平台返回：BadRequest · 无当前资源访问权限）.*手动开机 4090D.*自动连接复用/,
+  });
+  await assert.rejects(getWalletBalance(account.apiKey), { code: 'AUTODL_API_ERROR', message: /BadRequest · 无当前资源访问权限/ });
+  msg = '镜像无效 ' + account.apiKey;
+  await assert.rejects(createProInstance(account.apiKey, {}), err => {
+    assert.match(err.message, /BadRequest · 镜像无效/);
+    assert.doesNotMatch(err.message, /fake-developer-token|企业认证/);
+    return true;
+  });
 });
