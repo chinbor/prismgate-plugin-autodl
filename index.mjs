@@ -27,21 +27,39 @@ export async function readAccountInfo(ctx, { accountId, profileId, account } = {
   if (!row || !isApiAccount(row)) return { ...info, note: '请配置 AutoDL 开发者 Token。' };
   if (normalizeUrl(row.baseUrl) !== API) return { ...info, note: '直连推理服务，未查询 AutoDL 钱包。' };
   const [wallet, rows] = await Promise.all([getWalletBalance(row.apiKey), allProInstances(row.apiKey)]);
-  const runtimeCount = rows.filter(r => r.status === 'running').length;
-  const eligibleGpus = [...new Set(rows.filter(r => ['running', 'shutdown'].includes(r.status) && r.gpuNum > 0)
-    .map(r => r.gpuName).filter(Boolean))];
+  const instances = rows.filter(r => ['running', 'shutdown'].includes(r.status))
+    .map(({ uuid, status, gpuName, gpuNum, pricePerHour }) => ({
+      uuid, status, gpuName, gpuNum, pricePerHour: Number.isFinite(pricePerHour) ? pricePerHour : null,
+    }));
+  const online = instances.filter(r => r.status === 'running');
+  const offline = instances.filter(r => r.status === 'shutdown');
+  const eligibleGpus = [...new Set(instances.filter(r => r.gpuNum > 0).map(r => r.gpuName).filter(Boolean))];
+  const summary = (label, list) => {
+    const items = list.map(r => [
+      r.gpuName || 'GPU 未知', r.uuid.slice(0, 8),
+      r.pricePerHour === null ? '时价未知' : '¥' + r.pricePerHour + '/小时',
+    ].join(' · '));
+    return label + ' ' + list.length + ' 台' + (items.length ? ' (' + items.join('、') + ')' : '');
+  };
+  const minimum = configFor(ctx, row).minBalance ?? 1;
   return {
-    ...info, credits: wallet.assets, runtimeCount, eligibleGpus,
-    quotaState: wallet.assets < 1 ? 'low' : 'ok',
+    ...info, credits: wallet.assets, runtimeCount: online.length, eligibleGpus, instances,
+    quotaState: wallet.assets < minimum ? 'low' : 'ok',
     note: '余额 ¥' + wallet.assets + '，代金券 ¥' + wallet.voucherBalance + '，累计消费 ¥' + wallet.accumulate +
-      '，在线 ' + runtimeCount + ' 台' + (eligibleGpus.length ? '，GPU ' + eligibleGpus.join(' / ') : ''),
+      '，' + summary('在线', online) + '，' + summary('已关机', offline),
   };
 }
 
-function configFor(ctx, account, recipe) {
-  const config = ctx.store.read('autodl-config') || {};
-  const local = config.accounts?.[account.id];
-  return { ...config, ...config.recipes?.[recipe.id], ...local, ...local?.recipes?.[recipe.id] };
+export function configFor(ctx, account, recipe) {
+  const legacy = ctx.store.read('autodl-config');
+  const local = legacy?.accounts?.[account.id];
+  const standard = ctx.getConfig?.() ?? ctx.store.read('plugin-config/autodl');
+  // 界面设置优先。旧配置保留按模型、账号和账号下模型覆盖的顺序。
+  return {
+    ...(legacy ? {} : { autoCreate: false, transport: 'ssh' }),
+    ...legacy, ...legacy?.recipes?.[recipe?.id], ...local, ...local?.recipes?.[recipe?.id],
+    ...standard,
+  };
 }
 
 function failure(err) {

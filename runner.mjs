@@ -5,7 +5,7 @@ import {
   API, AutoDLError, allProInstances, getWalletBalance, createProInstance, powerOnProInstance,
   powerOffProInstance, snapshot, createDeployment, deploymentContainers, stopDeployment,
 } from './autodl-api.mjs';
-import { normalizeUrl, inputs, httpInference, sshInference } from './inference.mjs';
+import { normalizeUrl, normalizeHfMirror, inputs, httpInference, sshInference } from './inference.mjs';
 
 const accounts = new Map();
 const keyFor = account => createHash('sha256').update(account.apiKey.trim()).digest('hex');
@@ -25,13 +25,15 @@ function validate(config) {
   const minimum = config.minBalance ?? 1;
   if (!Number.isFinite(minimum) || minimum < 0) throw invalid('余额水位必须是非负金额。');
   if (config.transport && !['ssh', 'http'].includes(config.transport)) throw invalid('推理协议应为 ssh 或 http。');
-  return { idle, minimum };
+  const mode = config.executionMode ?? 'auto';
+  if (!['reuse-only', 'auto', 'http-direct'].includes(mode)) throw invalid('执行模式无效。');
+  return { idle, minimum, mode };
 }
 
 function createParams(config, recipe) {
   const image = config.imageUuid || recipe.defaultImageUuid;
   if (config.instanceUuid || config.autoCreate === false || !(config.autoCreate === true || (image && config.gpuSpecUuid)))
-    throw new AutoDLError('NO_INSTANCE', '没有匹配的 Pro 实例。请准备实例或在 autodl-config 配置镜像和 GPU 规格。', 409);
+    throw new AutoDLError('NO_INSTANCE', '没有匹配的 Pro 实例。请准备实例，或在插件设置中启用自动新建并填写镜像和 GPU 规格。', 409);
   if (!image || !config.gpuSpecUuid) throw invalid('创建前请填写 imageUuid 和 gpuSpecUuid。');
   const amount = config.reqGpuAmount ?? 1;
   if (!Number.isInteger(amount) || amount < 1 || amount > 4) throw invalid('GPU 数量应为 1 至 4。');
@@ -189,8 +191,26 @@ async function ready(state, signal) {
   }
 }
 
+function resolveInstanceBinding(rows, config) {
+  const binding = config.instanceUuid;
+  if (typeof binding !== 'string' || binding.length !== 8 || rows.some(row => row.uuid === binding)) return config;
+  const candidates = rows.filter(row => row.uuid.startsWith(binding));
+  if (candidates.length > 1) throw invalid('实例短 UUID 匹配到多台机器，请填写完整 UUID。');
+  return candidates.length === 1 ? { ...config, instanceUuid: candidates[0].uuid } : config;
+}
+
 async function acquire(state, recipe, config, minimum, signal) {
   const { token } = state;
+  if (config.executionMode === 'reuse-only') {
+    const rows = await allProInstances(token, signal);
+    const binding = resolveInstanceBinding(rows, config);
+    const hot = rows.find(row => row.status === 'running' && matches(row, recipe, binding));
+    if (!hot) throw new AutoDLError('NO_RUNNING_INSTANCE',
+      '当前为「仅复用开机实例」模式，未发现运行中的匹配 GPU 实例（未触发开机计费）', 409);
+    if (state.lease && (state.lease.enterprise || state.lease.uuid !== hot.uuid ||
+        changedBoot(state.lease, hot))) await release(state);
+    return hot;
+  }
   if (config.deployment?.enabled === true) {
     if (state.lease && (!state.lease.enterprise || state.lease.recipe !== recipe.id)) await release(state);
     if (!state.lease) {
@@ -203,6 +223,7 @@ async function acquire(state, recipe, config, minimum, signal) {
   }
   if (state.lease?.enterprise) await release(state);
   const rows = await allProInstances(token, signal);
+  config = resolveInstanceBinding(rows, config);
   if (state.lease) {
     const previous = rows.find(r => r.uuid === state.lease.uuid);
     if (previous && changedBoot(state.lease, previous)) forget(state);
@@ -215,6 +236,7 @@ async function acquire(state, recipe, config, minimum, signal) {
   const cold = candidates.find(r => r.status === 'shutdown');
   // 写操作有独立 15s 截止时间。取消任务也要等到取得资源 ID 后再执行回滚。
   if (cold) {
+    await checkWallet(token, minimum, signal);
     signal.throwIfAborted();
     await powerOnProInstance(token, cold.uuid);
     await own(state, cold.uuid);
@@ -249,7 +271,7 @@ async function infer(state, row, recipe, payload, config, signal) {
     return httpInference(url, config.inferenceKey, recipe, payload, signal);
   }
   for (let i = 0; ; i++) {
-    try { return await sshInference(row, recipe, payload, config, signal); }
+    try { return await sshInference(row, recipe, payload, config, signal, state.token); }
     catch (err) {
       if (err.code !== 'AUTODL_SSH_CONNECT' || !state.lease || i >= 3) throw err;
       await wait(signal);
@@ -260,7 +282,10 @@ async function infer(state, row, recipe, payload, config, signal) {
 export function run(account, recipe, body, config = {}, ctx = {}) {
   const payload = inputs(recipe, body);
   const base = normalizeUrl(account.baseUrl);
-  const { idle, minimum } = validate(config);
+  const { idle, minimum, mode } = validate(config);
+  if (mode === 'http-direct' && base === API) throw invalid('仅直连 HTTP 模式需要在 API 账号中填写独立推理服务地址。');
+  if (mode === 'reuse-only' && base !== API) throw invalid('仅复用开机实例模式需要使用默认 AutoDL API 地址。');
+  if (base === API && config.transport !== 'http') normalizeHfMirror(config.hfMirror);
   if (recipe.quantization && config.quantization && !recipe.quantization.includes(config.quantization))
     throw invalid('H3 仅支持 INT8 或 GGUF。');
   const key = keyFor(account);

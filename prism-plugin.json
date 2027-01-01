@@ -1,6 +1,6 @@
 {
   "id": "autodl",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
@@ -16,7 +16,7 @@
   "riskNote": "唤醒及新建会计费，关机后存储仍可能收费",
   "notices": [
     "开发者 Token 仅填入默认地址账号，直连需使用服务自己的密钥。",
-    "匹配的关机实例可自动唤醒。请使用独立创作账号或绑定实例，避免干扰其他任务。",
+    "智能调度模式可唤醒匹配的关机实例。仅复用模式只选择已开机实例。",
     "插件仅关停自己启动的资源。若断网、强制退出或关机失败，请立即核对控制台。"
   ],
   "permissions": {
@@ -25,7 +25,9 @@
       "www.autodl.com",
       "*.seetacloud.com",
       "*.autodl.com",
-      "*.autodl.pro"
+      "*.autodl.pro",
+      "huggingface.co",
+      "hf-mirror.com"
     ],
     "cli": [
       "ssh",
@@ -43,6 +45,124 @@
         "-V"
       ],
       "hint": "通过实例内 Python 推理时需要 OpenSSH。"
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "executionMode",
+      "label": "执行模式",
+      "type": "select",
+      "default": "auto",
+      "description": "仅复用模式只选择开机实例。智能调度优先复用，再唤醒已关机的匹配实例，启用自动创建后才会按需建机。直连模式使用 API 账号里的独立推理地址。",
+      "options": [
+        {
+          "value": "reuse-only",
+          "label": "仅复用开机实例"
+        },
+        {
+          "value": "auto",
+          "label": "智能调度"
+        },
+        {
+          "value": "http-direct",
+          "label": "仅直连 HTTP 推理服务"
+        }
+      ]
+    },
+    {
+      "key": "instanceUuid",
+      "label": "绑定 Pro 实例 UUID",
+      "type": "string",
+      "default": "",
+      "description": "可填写完整 UUID 或账户摘要中唯一的 8 位短 UUID。留空时按配方的 GPU 型号和显存要求匹配。"
+    },
+    {
+      "key": "idleAutoStopSec",
+      "label": "空闲自动关机秒数",
+      "type": "number",
+      "default": 300,
+      "description": "只适用于插件启动的实例。设为 0 时任务完成后立即关机。",
+      "min": 0,
+      "max": 86400,
+      "step": 1
+    },
+    {
+      "key": "minBalance",
+      "label": "余额安全水位（元）",
+      "type": "number",
+      "default": 1,
+      "description": "现金余额低于该金额时拒绝开机或新建实例。",
+      "min": 0,
+      "step": 0.01
+    },
+    {
+      "key": "autoCreate",
+      "label": "允许自动新建 Pro 实例",
+      "type": "boolean",
+      "default": false,
+      "description": "智能调度找不到匹配实例时，允许按指定规格和镜像新建。"
+    },
+    {
+      "key": "gpuSpecUuid",
+      "label": "建机 GPU 规格 ID",
+      "type": "string",
+      "default": "",
+      "description": "自动建机使用的 GPU 规格，例如 v-48g 或 4090D。"
+    },
+    {
+      "key": "imageUuid",
+      "label": "建机镜像 UUID",
+      "type": "string",
+      "default": "",
+      "description": "自动建机使用的镜像 UUID。"
+    },
+    {
+      "key": "transport",
+      "label": "实例推理协议",
+      "type": "select",
+      "default": "ssh",
+      "description": "选择通过 SSH 启动远端 Python，或向实例的 HTTP 推理服务发送请求。",
+      "options": [
+        {
+          "value": "ssh",
+          "label": "SSH"
+        },
+        {
+          "value": "http",
+          "label": "HTTP"
+        }
+      ]
+    },
+    {
+      "key": "quantization",
+      "label": "MiniMax-H3 量化格式",
+      "type": "select",
+      "default": "GGUF",
+      "description": "选择镜像或服务支持的量化格式。",
+      "options": [
+        {
+          "value": "GGUF",
+          "label": "GGUF"
+        },
+        {
+          "value": "INT8",
+          "label": "INT8"
+        }
+      ]
+    },
+    {
+      "key": "hfMirror",
+      "label": "Hugging Face 镜像",
+      "type": "string",
+      "default": "https://hf-mirror.com",
+      "description": "仅接受 HTTPS 域名。留空使用 Hugging Face 官方源。"
+    },
+    {
+      "key": "keyOnly",
+      "label": "SSH 仅使用私钥认证",
+      "type": "boolean",
+      "default": false,
+      "description": "开启后仅进行非交互式公钥认证。"
     }
   ]
 }
