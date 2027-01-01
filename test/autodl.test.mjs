@@ -314,18 +314,18 @@ test('endpoint 选择指定账号并交回插件执行，不向网关传递开�
   assert.throws(() => plugin.endpoint(ctx));
 });
 
-test('仅建机权限错误提示企业认证，保留业务码和原文并隐藏凭证', async t => {
+test('仅建机权限错误提示实名认证与容器实例 Pro 权限，保留业务码和原文并隐藏凭证', async t => {
   let msg = '无当前资源访问权限';
   t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'BadRequest', msg }));
   await assert.rejects(createProInstance(account.apiKey, {}), {
     code: 'AUTODL_CREATE_FORBIDDEN', status: 403,
-    message: /企业认证权限（平台返回：BadRequest · 无当前资源访问权限）.*手动开机 4090D.*自动连接复用/,
+    message: /个人实名认证并开通「容器实例 Pro」权限（平台返回：BadRequest · 无当前资源访问权限）.*手动开机 4090D.*自动连接复用/,
   });
   await assert.rejects(getWalletBalance(account.apiKey), { code: 'AUTODL_API_ERROR', message: /BadRequest · 无当前资源访问权限/ });
   msg = '镜像无效 ' + account.apiKey;
   await assert.rejects(createProInstance(account.apiKey, {}), err => {
     assert.match(err.message, /BadRequest · 镜像无效/);
-    assert.doesNotMatch(err.message, /fake-developer-token|企业认证/);
+    assert.doesNotMatch(err.message, /fake-developer-token|容器实例 Pro/);
     return true;
   });
 });

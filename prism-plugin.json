@@ -1,6 +1,6 @@
 {
   "id": "autodl",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
@@ -8,6 +8,8 @@
   "adapter": "autodl",
   "entry": "index.mjs",
   "accountDriver": "api-key",
+  "creditsDisplay": { "label": "余额", "currency": "¥", "unit": "元" },
+  "identityMissingHint": "未识别当前 AutoDL 账号",
   "capabilities": [
     "image",
     "video"

@@ -1,5 +1,10 @@
 # 更新日志
 
+## [2.4.1] - 2027-01-01
+
+- 清单声明 `creditsDisplay`（余额 / ¥ / 元）与 `identityMissingHint: '未识别当前 AutoDL 账号'`。
+- 自动建机权限不足时提示需完成个人实名认证并开通「容器实例 Pro」权限。
+
 ## [2.4.0] - 2027-01-01
 
 - `endpoint()` 返回 `execution: 'plugin'`，同时保留 `mode: 'web'`，旧宿主仍可走插件执行。

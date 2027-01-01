@@ -22,7 +22,7 @@ function unwrap(status, result, path, token) {
   if (path === PRO + 'create' && status !== 401 &&
       (status === 403 || /无.*权限|权限不足|拒绝访问|企业认证|permission.?denied|access.?denied|forbidden|enterprise.?cert/i.test(hint)) &&
       !/invalid.?token|token.*(?:失效|过期|无效)/i.test(hint))
-    throw new AutoDLError('CREATE_FORBIDDEN', '当前账号 AutoDL Pro API 自动建机需企业认证权限（平台返回：' +
+    throw new AutoDLError('CREATE_FORBIDDEN', '当前账号 AutoDL Pro API 自动建机需完成个人实名认证并开通「容器实例 Pro」权限（平台返回：' +
       (detail || 'HTTP ' + status) + '）；个人账号可在 AutoDL 网页端手动开机 4090D 实例，本插件将自动连接复用。', 403);
   const failure = (kind, message, httpStatus) =>
     new AutoDLError(kind, message + (detail ? '（平台返回：' + detail + '）' : ''), httpStatus);
