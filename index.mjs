@@ -62,8 +62,32 @@ export function configFor(ctx, account, recipe) {
   };
 }
 
+const FAILOVER_COOLDOWN_MS = {
+  AUTODL_LOW_BALANCE: 300000,
+  AUTODL_RATE_LIMITED: 60000,
+  AUTODL_NO_STOCK: 120000,
+};
+
 function failure(err) {
-  if (err instanceof AutoDLError) return { status: err.status, body: { code: err.code, error: err.message } };
+  if (err instanceof AutoDLError) {
+    const retryAfterMs = FAILOVER_COOLDOWN_MS[err.code];
+    if (retryAfterMs) {
+      return {
+        status: 429,
+        retryable: true,
+        cooldownScope: 'account',
+        retryAfterMs,
+        body: {
+          code: err.code,
+          error: err.message,
+          retryable: true,
+          cooldownScope: 'account',
+          retryAfterMs,
+        },
+      };
+    }
+    return { status: err.status, body: { code: err.code, error: err.message } };
+  }
   return { status: 502, body: { code: 'AUTODL_FAILURE', error: '请求中断或响应无效，请检查服务和 AutoDL 控制台。' } };
 }
 

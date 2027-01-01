@@ -1,5 +1,9 @@
 # 更新日志
 
+## [2.2.0] - 2027-01-01
+
+- 接入 PrismGate 标准多账号池故障转移信号：余额低于 `minBalance`（`AUTODL_LOW_BALANCE`，冷却 5 分钟）、GPU 库存不足/售罄（`AUTODL_NO_STOCK`，冷却 2 分钟）及 API 限流（`AUTODL_RATE_LIMITED`，冷却 1 分钟）返回标准 `status: 429, retryable: true, cooldownScope: 'account'`，支持多 AutoDL 账号自动切换；已提交远程推理中断保持不可重试，防止重复计费。
+
 ## [2.1.0] - 2027-01-01
 
 - 声明 11 项可视化配置，接入标准配置来源并保留旧版账号和配方覆盖。

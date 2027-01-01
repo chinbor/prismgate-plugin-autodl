@@ -119,7 +119,10 @@ test('余额低于安全水位时拒绝唤醒关机实例', async t => {
   });
   const ctx = context({ 'ext-accounts/autodl': [account] });
   const response = await createPlugin().execute(ctx, request);
-  assert.equal(response.status, 402);
+  assert.equal(response.status, 429);
+  assert.equal(response.retryable, true);
+  assert.equal(response.cooldownScope, 'account');
+  assert.equal(response.retryAfterMs, 300000);
   assert.equal(response.body.code, 'AUTODL_LOW_BALANCE');
   assert.equal(fetch.mock.callCount(), 2);
 });

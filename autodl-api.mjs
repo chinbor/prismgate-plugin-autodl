@@ -20,6 +20,10 @@ function unwrap(status, result) {
     throw new AutoDLError('VERIFICATION_REQUIRED', '请先在 AutoDL 完成实名认证，弹性部署需要企业认证。', 403);
   if (/余额不足|欠费|insufficient.?(balance|fund|money|asset)|balance.*(low|enough|lack|insufficient)|no.?money/i.test(hint) || status === 402)
     throw new AutoDLError('LOW_BALANCE', 'AutoDL 余额不足，请充值后重试。', 402);
+  if (status === 429 || /限流|频率|too.?many.?requests|rate.?limit/i.test(hint))
+    throw new AutoDLError('RATE_LIMITED', 'AutoDL API 请求过于频繁，将尝试切换其他可用账号。', 429);
+  if (/库存不足|售罄|无可用.*卡|out.?of.?stock|no.?available.?gpu|insufficient.?capacity/i.test(hint))
+    throw new AutoDLError('NO_STOCK', '当前区域 GPU 算力库存不足，可切换其他账号或区域重试。', 429);
   if (status === 401 || /token|unauth|auth.*fail|invalid.?key|未登录|登录失效|鉴权/i.test(hint))
     throw new AutoDLError('INVALID_TOKEN', 'AutoDL 开发者 Token 无效或已过期，请在控制台重新获取。', 401);
   if (status === 403) throw new AutoDLError('FORBIDDEN', 'AutoDL 拒绝访问，请检查认证和接口权限。', 403);
