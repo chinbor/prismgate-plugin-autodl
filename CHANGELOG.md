@@ -1,5 +1,14 @@
 # 更新日志
 
+## [2.5.0] - 2027-01-02
+
+- 清单声明 `accountPrompt`：账号昵称、开发者 Token，以及可选的账号级 Pro 实例 ID。账号绑定优先于全局 `instanceUuid`。
+- 账号显式绑定实例时，支持完整 UUID 或唯一 8 位短 ID；只要实例存在且 GPU 数量 ≥ 1 即复用，不再被 GPU 型号卡住。绑定实例已释放时返回 `AUTODL_BOUND_INSTANCE_NOT_FOUND`，不会自动新建机器。
+- 未绑定实例时，优先复用匹配的开机实例，再唤醒关机实例；`autoCreate` 默认开启，无匹配实例时按 `5090-p` 建机。
+- 配置页默认对齐 RTX 5090 32GB：`gpuSpecUuid` 改为官方 Pro 规格下拉，配方 `preferredGpus` 放宽到 5090 / 4090D / 4090 / PRO 6000 / H800。
+- ComfyUI 改为加载 `short-drama-5090-h3-qwen-wan` 的 4 套生产工作流并注入动态参数。解析 `/history` 时继续兼容 `VHS_VideoCombine` 的 `gifs` MP4 输出。
+- 读写账号时完整保留并透传 `account.meta`。
+
 ## [2.4.1] - 2027-01-01
 
 - 清单声明 `creditsDisplay`（余额 / ¥ / 元）与 `identityMissingHint: '未识别当前 AutoDL 账号'`。

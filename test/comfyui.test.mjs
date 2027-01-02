@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { test } from 'node:test';
 import pluginFactory from '../index.mjs';
 import { autogrowPort, prepareInputs, workflow } from '../comfy-workflows.mjs';
+import { readComfy } from '../comfyui.mjs';
 
 const recipes = JSON.parse(readFileSync(new URL('../recipes.json', import.meta.url), 'utf8'));
 const [h3, qwen, wan] = recipes;
@@ -58,27 +59,44 @@ test('AUTOGROW 解析 v3 前缀、显式模板名称和已展平端口', () => {
 test('四条工作流固定正确的权重、步数和媒体约束', () => {
   for (const alias of ['audio', 'ref_audio', 'reference_audio']) {
     const p = prepareInputs(h3, { prompt: '讲解', image: 'ref.png', [alias]: 'voice.wav', duration: 12 });
-    const graph = workflow(h3, p, 'INT8', referenceSchema);
-    const ref = find(graph, 'MiniMaxH3ReferenceToVideo').inputs;
-    assert.ok(ref['ref_images.ref_image_0'] && ref['ref_audios.sound0']);
-    assert.ok(ref.length / 24 <= 12);
-    assert.equal(find(graph, 'BasicScheduler').inputs.steps, 8);
+    const graph = workflow(h3, p, 'INT8', referenceSchema, 11);
+    assert.equal(graph['233'].inputs.image, 'ref.png');
+    assert.equal(graph['155'].inputs.audio, 'voice.wav');
+    assert.equal(graph['155'].inputs.duration, 12);
+    assert.equal(graph['187'].inputs.text, '讲解');
+    assert.equal(graph['124'].inputs.steps, 8);
+    assert.equal(graph['129'].inputs.noise_seed, 11);
+    assert.equal(graph['202'].inputs['自定义宽'], 640);
+    assert.equal(graph['202'].inputs['自定义高'], 640);
   }
   assert.throws(() => prepareInputs(h3, { prompt: '讲解', audio: 'voice.wav', duration: 12.1 }), { status: 400 });
   const p = prepareInputs(h3, { prompt: '转场', first_frame: 'start.png', last_frame: 'end.png', steps: 6 });
-  const graph = workflow(h3, p, 'FP8');
-  assert.ok(find(graph, 'MiniMaxH3ImageToVideo').inputs.last_frame);
-  assert.match(find(graph, 'UNETLoader').inputs.unet_name, /fl2va.*fp8/);
-  assert.match(find(graph, 'LoraLoaderModelOnly').inputs.lora_name, /4step_v1\.2/);
-  assert.equal(find(graph, 'BasicScheduler').inputs.steps, 6);
-  assert.match(find(workflow(h3, p, 'GGUF'), 'UnetLoaderGGUF').inputs.unet_name, /\.gguf$/);
-  const qwenGraph = workflow(qwen, prepareInputs(qwen, { prompt: '改背景', image: 'ref.png' }));
-  assert.match(find(qwenGraph, 'UNETLoader').inputs.unet_name, /fp8/);
-  assert.equal(find(qwenGraph, 'KSampler').inputs.steps, 4);
-  const wanGraph = workflow(wan, prepareInputs(wan, { prompt: '推镜', image: 'ref.png' }));
-  const stages = Object.values(wanGraph).filter(n => n.class_type === 'KSamplerAdvanced').map(n => n.inputs);
-  assert.deepEqual(stages.map(n => [n.start_at_step, n.end_at_step]), [[0, 2], [2, 4]]);
-  assert.equal(find(wanGraph, 'CreateVideo').inputs.audio, undefined);
+  const graph = workflow(h3, p, 'FP8', undefined, 22);
+  assert.equal(graph['114'].inputs.image, 'start.png');
+  assert.equal(graph['144'].inputs.image, 'end.png');
+  assert.deepEqual(graph['139'].inputs.last_frame, ['144', 0]);
+  assert.equal(graph['139'].inputs.prompt, '转场');
+  assert.equal(graph['133'].inputs.steps, 6);
+  assert.equal(graph['137'].inputs.noise_seed, 22);
+  const noLast = workflow(h3, prepareInputs(h3, { prompt: '转场', first_frame: 'start.png' }), 'INT8', undefined, 7);
+  assert.equal(noLast['144'], undefined);
+  assert.equal(noLast['139'].inputs.last_frame, undefined);
+  assert.equal(noLast['133'].inputs.steps, 25);
+  const qwenGraph = workflow(qwen, prepareInputs(qwen, { prompt: '改背景', image: 'ref.png' }), undefined, undefined, 33);
+  assert.equal(qwenGraph['1'].inputs.image, 'ref.png');
+  assert.equal(qwenGraph['9'].inputs.prompt, '改背景');
+  assert.equal(qwenGraph['2'].inputs.scale_to_length, 1024);
+  assert.equal(qwenGraph['12'].inputs.steps, 4);
+  assert.equal(qwenGraph['12'].inputs.seed, 33);
+  const wanGraph = workflow(wan, prepareInputs(wan, { prompt: '推镜', image: 'ref.png', duration: 6 }), undefined, undefined, 44);
+  assert.equal(wanGraph['145'].inputs.image, 'ref.png');
+  assert.equal(wanGraph['119'].inputs.text, '推镜');
+  assert.equal(wanGraph['144'].inputs.value, 640);
+  assert.equal(wanGraph['153'].inputs.Number, '6');
+  assert.equal(wanGraph['160'].inputs.value, 8);
+  assert.equal(wanGraph['132'].inputs.seed, 44);
+  assert.equal(wanGraph['142'].inputs.seed, 45);
+  assert.equal(find(wanGraph, 'VHS_VideoCombine').inputs.audio, undefined);
   assert.throws(() => prepareInputs(wan, { prompt: '推镜', audio: 'voice.wav' }), { status: 400 });
 });
 
@@ -124,7 +142,8 @@ test('托管 GPU 提交前执行 /free，保留租约，异步轮询完成后关
       assert.equal(methods.at(-2), '/free');
       const { prompt } = JSON.parse(opts.body);
       assert.match(find(prompt, 'UNETLoader').inputs.unet_name, /ref2va.*int8_convrot/);
-      assert.equal(find(prompt, 'LoadAudio').inputs.audio, 'voice.wav');
+      assert.equal(prompt['155'].inputs.audio, 'voice.wav');
+      assert.equal(prompt['233'].inputs.image, 'portrait.png');
       assert.equal(find(prompt, 'BasicScheduler').inputs.steps, 8);
       return Response.json({ prompt_id: 'prompt-1' });
     }
@@ -205,4 +224,22 @@ test('清显存失败不提交，提交失联和远端任务异常均禁止换�
   assert.equal(response.state, 'failed');
   assert.equal(response.retryable, false);
   assert.doesNotMatch(JSON.stringify(response), /sensitive/);
+});
+
+test('解析 VHS_VideoCombine 的 gifs MP4 输出', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname } = new URL(url);
+    if (pathname === '/history/vhs-1') return Response.json({
+      'vhs-1': {
+        status: { completed: true, status_str: 'success' },
+        outputs: { 216: { gifs: [{ filename: 'lipsync.mp4', subfolder: 'our', type: 'output' }] } },
+      },
+    });
+    assert.equal(pathname, '/view');
+    assert.equal(new URL(url).searchParams.get('filename'), 'lipsync.mp4');
+    return new Response('vhs');
+  });
+  const output = await readComfy({ url: 'https://comfy.example' }, h3, 'vhs-1', AbortSignal.timeout(2000));
+  assert.equal(output.state, 'succeeded');
+  assert.equal(output.body.videos[0], 'data:video/mp4;base64,dmhz');
 });

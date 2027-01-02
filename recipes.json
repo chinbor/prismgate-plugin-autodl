@@ -25,11 +25,14 @@
     "size": "640x640",
     "samplePrompt": "主持人面对镜头自然说话，保持构图与人物形象。",
     "input": "提示词 / 参考图 / 可选参考音频或尾帧",
-    "computeTier": "RTX 4090D 24GB",
+    "computeTier": "RTX 5090 32GB / RTX 4090D 24GB",
     "minVramGb": 24,
     "preferredGpus": [
+      "RTX 5090",
       "RTX 4090D",
-      "RTX 4090"
+      "RTX 4090",
+      "RTX PRO 6000",
+      "H800"
     ],
     "adapter": "comfyui",
     "defaultImageUuid": ""
@@ -47,11 +50,14 @@
     "size": "1024x1024",
     "samplePrompt": "保留人物形象，将背景改成清晨的街道。",
     "input": "提示词 / 参考图",
-    "computeTier": "RTX 4090D 24GB",
+    "computeTier": "RTX 5090 32GB / RTX 4090D 24GB",
     "minVramGb": 24,
     "preferredGpus": [
+      "RTX 5090",
       "RTX 4090D",
-      "RTX 4090"
+      "RTX 4090",
+      "RTX PRO 6000",
+      "H800"
     ],
     "adapter": "comfyui",
     "defaultImageUuid": ""
@@ -69,11 +75,14 @@
     "size": "640x640",
     "samplePrompt": "镜头缓缓推近，保持主体与画面风格一致。",
     "input": "提示词 / 首帧 / 时长",
-    "computeTier": "RTX 4090D 24GB",
+    "computeTier": "RTX 5090 32GB / RTX 4090D 24GB",
     "minVramGb": 24,
     "preferredGpus": [
+      "RTX 5090",
       "RTX 4090D",
-      "RTX 4090"
+      "RTX 4090",
+      "RTX PRO 6000",
+      "H800"
     ],
     "adapter": "comfyui",
     "defaultImageUuid": ""

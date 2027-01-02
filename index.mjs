@@ -9,6 +9,32 @@ const storeKey = 'ext-accounts/autodl';
 const isApiAccount = a => a.mode !== 'web' && !!a.apiKey?.trim();
 const accounts = ctx => (ctx.store.read(storeKey) || []).filter(isApiAccount);
 const enabled = (ctx, id) => accounts(ctx).filter(a => a.enabled !== false && (!id || a.id === id));
+const cloneMeta = meta => (meta && typeof meta === 'object' && !Array.isArray(meta) ? { ...meta } : undefined);
+
+function extraMeta(args = {}) {
+  const prev = cloneMeta(args.meta) || {};
+  const raw = prev.instanceUuid ?? args.instanceUuid ?? args.extraFields?.instanceUuid;
+  if (typeof raw === 'string') {
+    const instanceUuid = raw.trim();
+    if (instanceUuid) prev.instanceUuid = instanceUuid;
+    else delete prev.instanceUuid;
+  }
+  return Object.keys(prev).length ? prev : undefined;
+}
+
+function persistAccountMeta(ctx, args = {}) {
+  if (typeof ctx.store?.save !== 'function') return;
+  const list = ctx.store.read(storeKey) || [];
+  const apiKey = String(args.apiKey || '').trim();
+  const target = args.id
+    ? list.find(item => item.id === args.id)
+    : [...list].reverse().find(item => item.mode !== 'web' && item.apiKey === apiKey);
+  if (!target) return;
+  const meta = extraMeta({ ...args, meta: { ...cloneMeta(target.meta), ...cloneMeta(args.meta) } });
+  if (meta) target.meta = meta;
+  else delete target.meta;
+  ctx.store.save(storeKey, list);
+}
 
 // 只过滤 SDK 的只读视图，增删改仍使用完整列表，保留历史网页记录。
 function apiView(ctx) {
@@ -58,11 +84,14 @@ export function configFor(ctx, account, recipe) {
   const local = legacy?.accounts?.[account.id];
   const standard = ctx.config?.get?.() ?? ctx.getConfig?.() ?? ctx.store?.read?.('plugin-config/autodl');
   // 界面设置优先。旧配置保留按模型、账号和账号下模型覆盖的顺序。
-  return {
-    ...(legacy ? {} : { autoCreate: false, transport: 'ssh' }),
+  const merged = {
+    ...(legacy ? {} : { autoCreate: true, transport: 'ssh', gpuSpecUuid: '5090-p' }),
     ...legacy, ...legacy?.recipes?.[recipe?.id], ...local, ...local?.recipes?.[recipe?.id],
     ...standard,
   };
+  const accountBound = typeof account?.meta?.instanceUuid === 'string' ? account.meta.instanceUuid.trim() : '';
+  const globalBound = typeof merged.instanceUuid === 'string' ? merged.instanceUuid.trim() : '';
+  return { ...merged, instanceUuid: accountBound || globalBound };
 }
 
 const FAILOVER_COOLDOWN_MS = {
@@ -129,9 +158,19 @@ export default ({ provider }) => {
         const old = enabled(ctx, args.id)[0];
         if (old) await shutdown(old);
       }
-      if (op !== 'accounts') return base.accounts(ctx, op, args);
+      if (op !== 'accounts') {
+        const previous = args.id ? cloneMeta(accounts(ctx).find(item => item.id === args.id)?.meta) : undefined;
+        const result = await base.accounts(ctx, op, args);
+        if (op === 'login') persistAccountMeta(ctx, { ...args, meta: { ...previous, ...cloneMeta(args.meta) } });
+        return result;
+      }
+      const stored = accounts(ctx);
       const rows = await base.accounts(apiView(ctx), op, args);
-      for (const row of rows) row.mode = 'api-key';
+      for (const row of rows) {
+        row.mode = 'api-key';
+        const meta = cloneMeta(stored.find(item => item.id === row.id)?.meta);
+        if (meta) row.meta = meta;
+      }
       if (args.includeBenefits) {
         await Promise.all(rows.map(async row => {
           if (!row.enabled || args.pausedAccountIds?.includes(row.id)) return;

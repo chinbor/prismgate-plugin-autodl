@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { API, AutoDLError } from './autodl-api.mjs';
 import { normalizeUrl, result } from './inference.mjs';
-import { referenceNode, workflow } from './comfy-workflows.mjs';
+import { workflow } from './comfy-workflows.mjs';
 
 const MiB = 1024 * 1024;
 const MAX_OUTPUT = 22 * MiB;
@@ -111,17 +111,11 @@ export function comfyMedia(payload) {
 
 export async function submitComfy(endpoint, recipe, payload, quantization, signal, media = comfyMedia(payload)) {
   const { image, audio, last } = media;
-  let referenceInfo;
-  if (audio) {
-    const res = await comfyRequest(endpoint, '/object_info/' + referenceNode, signal);
-    requireOk(res, '无法读取 MiniMax H3 节点定义');
-    referenceInfo = (await json(res))[referenceNode];
-  }
   const graph = workflow(recipe, {
     ...payload, image: await upload(endpoint, image, signal),
     audio: audio && await upload(endpoint, audio, signal),
     last: last && await upload(endpoint, last, signal),
-  }, quantization, referenceInfo);
+  }, quantization);
   const headers = { 'Content-Type': 'application/json' };
   const free = await comfyRequest(endpoint, '/free', signal, {
     method: 'POST', headers, body: JSON.stringify({ unload_models: true, free_memory: true }),

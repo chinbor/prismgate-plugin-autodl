@@ -1,6 +1,6 @@
 {
   "id": "autodl",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "protocolVersion": 1,
   "name": "AutoDL 云算力",
   "family": "AutoDL",
@@ -10,6 +10,20 @@
   "accountDriver": "api-key",
   "creditsDisplay": { "label": "余额", "currency": "¥", "unit": "元" },
   "identityMissingHint": "未识别当前 AutoDL 账号",
+  "accountPrompt": {
+    "title": "添加 AutoDL 账号",
+    "labelField": { "label": "账号昵称", "placeholder": "如 cathy、主力 5090 号" },
+    "secretField": { "label": "开发者 Token", "placeholder": "控制台 → 设置 → 开发者 Token" },
+    "hideBaseUrl": true,
+    "extraFields": [
+      {
+        "key": "instanceUuid",
+        "label": "绑定机器实例 ID（可选）",
+        "placeholder": "已有 Pro 实例填完整 UUID 或 8 位短 ID；留空则自动匹配或按需创建",
+        "optional": true
+      }
+    ]
+  },
   "capabilities": [
     "image",
     "video"
@@ -76,7 +90,7 @@
       "label": "绑定 Pro 实例 UUID",
       "type": "string",
       "default": "",
-      "description": "可填写完整 UUID 或账户摘要中唯一的 8 位短 UUID。留空时按配方的 GPU 型号和显存要求匹配。"
+      "description": "可填写完整 UUID 或账户摘要中唯一的 8 位短 UUID。账号上填写的实例 ID 优先于本项。留空时按配方的 GPU 型号和显存要求匹配。"
     },
     {
       "key": "idleAutoStopSec",
@@ -99,24 +113,33 @@
     },
     {
       "key": "autoCreate",
-      "label": "允许自动新建 Pro 实例",
+      "label": "无匹配实例时自动创建新机",
       "type": "boolean",
-      "default": false,
+      "default": true,
       "description": "智能调度找不到匹配实例时，允许按指定规格和镜像新建。"
     },
     {
       "key": "gpuSpecUuid",
-      "label": "建机 GPU 规格 ID",
-      "type": "string",
-      "default": "",
-      "description": "自动建机使用的 GPU 规格，例如 v-48g 或 4090D。"
+      "label": "建机 GPU 规格",
+      "type": "select",
+      "default": "5090-p",
+      "description": "自动建机使用的 GPU 规格。默认 RTX 5090 32GB，对齐短剧镜像。",
+      "options": [
+        { "value": "5090-p", "label": "RTX 5090 32GB（推荐 · 短剧镜像默认）" },
+        { "value": "4090D", "label": "RTX 4090D 24GB（性价比）" },
+        { "value": "v-48g", "label": "RTX 4090 48GB" },
+        { "value": "v-32g-p", "label": "RTX 4080S 32GB" },
+        { "value": "pro6000-p", "label": "RTX PRO 6000 96GB" },
+        { "value": "h800", "label": "H800 80GB" },
+        { "value": "v-48g-350w", "label": "RTX 3090 48GB" }
+      ]
     },
     {
       "key": "imageUuid",
       "label": "建机镜像 UUID",
       "type": "string",
       "default": "",
-      "description": "自动建机使用的镜像 UUID。"
+      "description": "自动建机使用的私有镜像 UUID。"
     },
     {
       "key": "transport",

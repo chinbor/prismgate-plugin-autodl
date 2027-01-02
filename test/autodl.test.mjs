@@ -23,10 +23,17 @@ const media = () => Response.json({ data: [{ url: 'https://inference.example/ima
 test('清单声明 11 项标准配置、选项和默认值', async () => {
   const fields = Object.fromEntries(manifest.configSchema.map(field => [field.key, field]));
   assert.deepEqual(Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field.default])), {
-    executionMode: 'auto', instanceUuid: '', idleAutoStopSec: 300, minBalance: 1, autoCreate: false,
-    gpuSpecUuid: '', imageUuid: '', transport: 'ssh', quantization: 'INT8', hfMirror: 'https://hf-mirror.com',
+    executionMode: 'auto', instanceUuid: '', idleAutoStopSec: 300, minBalance: 1, autoCreate: true,
+    gpuSpecUuid: '5090-p', imageUuid: '', transport: 'ssh', quantization: 'INT8', hfMirror: 'https://hf-mirror.com',
     keyOnly: false,
   });
+  assert.equal(fields.autoCreate.label, '无匹配实例时自动创建新机');
+  assert.equal(fields.gpuSpecUuid.type, 'select');
+  assert.deepEqual(fields.gpuSpecUuid.options.map(o => o.value),
+    ['5090-p', '4090D', 'v-48g', 'v-32g-p', 'pro6000-p', 'h800', 'v-48g-350w']);
+  assert.equal(manifest.accountPrompt.title, '添加 AutoDL 账号');
+  assert.equal(manifest.accountPrompt.hideBaseUrl, true);
+  assert.equal(manifest.accountPrompt.extraFields[0].key, 'instanceUuid');
   assert.deepEqual(fields.executionMode.options.map(o => o.value), ['reuse-only', 'auto', 'http-direct']);
   assert.deepEqual(fields.transport.options.map(o => o.value), ['ssh', 'http']);
   assert.deepEqual(fields.quantization.options.map(o => o.value), ['INT8', 'GGUF', 'FP8']);
@@ -51,7 +58,10 @@ test('旧配置保留逐级覆盖，标准配置可覆盖旧配置', () => {
   assert.equal(configFor(ctx, account, recipe).minBalance, 2);
   assert.equal(configFor(ctx, account, recipe).idleAutoStopSec, 50);
   assert.equal(configFor(ctx, account, recipe).autoCreate, undefined);
-  assert.equal(configFor(context({}), account, recipe).autoCreate, false);
+  assert.equal(configFor(context({}), account, recipe).autoCreate, true);
+  assert.equal(configFor(context({}), account, recipe).gpuSpecUuid, '5090-p');
+  assert.equal(configFor(context({ 'plugin-config/autodl': { instanceUuid: 'global-uuid' } }),
+    { ...account, meta: { instanceUuid: '  account-uuid  ' } }, recipe).instanceUuid, 'account-uuid');
   const storeConfig = context({
     'autodl-config': ctx.store.read('autodl-config'),
     'plugin-config/autodl': { instanceUuid: '', autoCreate: false, executionMode: 'reuse-only' },
@@ -70,7 +80,7 @@ test('旧配置保留逐级覆盖，标准配置可覆盖旧配置', () => {
 test('仅复用模式不会唤醒、建机或创建企业部署', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async url => {
     assert.match(url, /\/instance\/pro\/list$/);
-    return ok([{ ...instance, status: 'shutdown' }, { ...instance, uuid: 'other', status: 'running', gpu_name: 'H800' }]);
+    return ok([{ ...instance, status: 'shutdown' }, { ...instance, uuid: 'other', status: 'running', gpu_name: 'RTX 3060' }]);
   });
   const ctx = context({
     'ext-accounts/autodl': [account],
@@ -328,4 +338,124 @@ test('仅建机权限错误提示实名认证与容器实例 Pro 权限，保留
     assert.doesNotMatch(err.message, /fake-developer-token|容器实例 Pro/);
     return true;
   });
+});
+
+test('账号 meta.instanceUuid 优先绑定，5090 实例不被 GPU 名拒绝', async t => {
+  const bound = {
+    uuid: '5090abcd-1111-2222-3333-444444444444', gpu_name: 'RTX 5090', gpu_num: 1,
+    status: 'running', custom_service_url: 'https://inference.example',
+  };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/instance/pro/list')) return ok([
+      bound, { ...instance, status: 'running', custom_service_url: 'https://other.example' },
+    ]);
+    if (url.endsWith('/system_stats')) return new Response(null, { status: 404 });
+    assert.equal(url, 'https://inference.example/v1/images/generations');
+    return media();
+  });
+  const ctx = context({
+    'ext-accounts/autodl': [{ ...account, meta: { instanceUuid: '5090abcd' } }],
+    'plugin-config/autodl': { transport: 'http', idleAutoStopSec: 0, instanceUuid: instance.uuid },
+  });
+  assert.equal((await createPlugin().execute(ctx, request)).status, 200);
+});
+
+test('绑定实例不存在时返回 AUTODL_BOUND_INSTANCE_NOT_FOUND 且不建机', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/instance/pro/list')) return ok([{ ...instance, status: 'running' }]);
+    assert.fail('绑定实例缺失时不应继续请求 ' + url);
+  });
+  const ctx = context({
+    'ext-accounts/autodl': [{ ...account, meta: { instanceUuid: 'missing-uuid' } }],
+    'plugin-config/autodl': { autoCreate: true, imageUuid: 'comfy', gpuSpecUuid: '5090-p' },
+  });
+  const response = await createPlugin().execute(ctx, request);
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'AUTODL_BOUND_INSTANCE_NOT_FOUND');
+  assert.match(response.body.error, /绑定的 Pro 实例（missing-uuid）已不存在或已释放/);
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('未绑定实例时按默认 5090-p 自动建机', async t => {
+  let created;
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (url.endsWith('/instance/pro/list')) return ok([]);
+    if (url.endsWith('/wallet/balance')) return ok({ assets: 10000 });
+    if (url.endsWith('/create')) {
+      created = JSON.parse(opts.body);
+      return Response.json({ message: 'out of stock' }, { status: 409 });
+    }
+    assert.fail('未预期的请求 ' + url);
+  });
+  const ctx = context({
+    'ext-accounts/autodl': [account],
+    'plugin-config/autodl': { imageUuid: 'short-drama-image' },
+  });
+  const response = await createPlugin().execute(ctx, request);
+  assert.equal(created.gpu_spec_uuid, '5090-p');
+  assert.equal(created.image_uuid, 'short-drama-image');
+  assert.equal(response.status, 429);
+  assert.equal(response.body.code, 'AUTODL_NO_STOCK');
+});
+
+test('登录与列出账号时完整保留并透传 account.meta', async () => {
+  const store = { 'ext-accounts/autodl': [] };
+  const ctx = {
+    store: {
+      read: key => store[key],
+      save: (key, value) => { store[key] = value; },
+    },
+  };
+  const plugin = pluginFactory({
+    provider: () => ({
+      id: 'autodl',
+      async accounts(ctx, op, args = {}) {
+        const list = ctx.store.read('ext-accounts/autodl') || [];
+        if (op === 'login') {
+          list.push({
+            id: 'acct-1', label: args.label, apiKey: args.apiKey, baseUrl: args.baseUrl, enabled: true,
+          });
+          ctx.store.save('ext-accounts/autodl', list);
+          return { status: 'success' };
+        }
+        if (op === 'accounts') {
+          return list.filter(item => item.mode !== 'web').map(item => ({
+            id: item.id, label: item.label, enabled: true, status: 'ok',
+          }));
+        }
+        throw Error('unsupported');
+      },
+    }),
+  });
+  await plugin.accounts(ctx, 'login', {
+    label: 'cathy', apiKey: 'token-1', instanceUuid: '  5090abcd  ',
+  });
+  assert.deepEqual(store['ext-accounts/autodl'][0].meta, { instanceUuid: '5090abcd' });
+  const rows = await plugin.accounts(ctx, 'accounts');
+  assert.deepEqual(rows[0].meta, { instanceUuid: '5090abcd' });
+});
+
+test('多账号余额不足时返回可轮转的账号级 429', async t => {
+  const poor = { id: 'poor', apiKey: 'poor-token' };
+  const rich = { id: 'rich', apiKey: 'rich-token' };
+  t.mock.method(globalThis, 'fetch', async (url, opts) => {
+    if (url.endsWith('/instance/pro/list')) return ok([{ ...instance, status: 'shutdown' }]);
+    if (url.endsWith('/wallet/balance')) {
+      return ok({ assets: opts.headers.Authorization === poor.apiKey ? 100 : 10000 });
+    }
+    if (url.endsWith('/system_stats')) return new Response(null, { status: 404 });
+    if (url.includes('/power_on')) return ok({});
+    assert.equal(url, 'https://inference.example/v1/images/generations');
+    return media();
+  });
+  const plugin = createPlugin();
+  const poorCtx = context({
+    'ext-accounts/autodl': [poor, rich],
+    'plugin-config/autodl': { minBalance: 1 },
+  });
+  const first = await plugin.execute(poorCtx, { ...request, accountId: poor.id });
+  assert.equal(first.status, 429);
+  assert.equal(first.retryable, true);
+  assert.equal(first.cooldownScope, 'account');
+  assert.equal(first.body.code, 'AUTODL_LOW_BALANCE');
 });

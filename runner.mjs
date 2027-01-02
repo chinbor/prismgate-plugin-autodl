@@ -14,8 +14,14 @@ const keyFor = account => createHash('sha256').update(account.apiKey.trim()).dig
 const wait = (signal, ms = 2500) => delay(ms, undefined, { signal });
 const invalid = message => new AutoDLError('CONFIG', message, 400);
 
+const bindingOf = config => (typeof config?.instanceUuid === 'string' ? config.instanceUuid.trim() : '');
+const boundMissing = binding => new AutoDLError('BOUND_INSTANCE_NOT_FOUND',
+  '绑定的 Pro 实例（' + binding + '）已不存在或已释放，请编辑账号清空或更换实例 ID', 409);
+
 export function matches(row, recipe, config = {}) {
-  if (config.instanceUuid && row.uuid !== config.instanceUuid) return false;
+  const binding = bindingOf(config);
+  if (binding && row.uuid !== binding) return false;
+  if (binding) return Number.isFinite(row.gpuNum) && row.gpuNum >= 1;
   if (row.ramGb && row.ramGb < recipe.minRamGb) return false;
   if (!Number.isFinite(row.gpuNum) || row.gpuNum < 1 || (row.vramGb && row.vramGb < recipe.minVramGb)) return false;
   const gpu = row.gpuName.toUpperCase().replace(/NVIDIA|GEFORCE|RTX|TESLA|[\s_-]/g, '');
@@ -35,13 +41,14 @@ function validate(config) {
 
 function createParams(config, recipe) {
   const image = config.imageUuid || recipe.defaultImageUuid;
-  if (config.instanceUuid || config.autoCreate === false || !(config.autoCreate === true || (image && config.gpuSpecUuid)))
+  const gpuSpecUuid = (typeof config.gpuSpecUuid === 'string' && config.gpuSpecUuid.trim()) || '5090-p';
+  if (bindingOf(config) || config.autoCreate === false)
     throw new AutoDLError('NO_INSTANCE', '没有匹配的 Pro 实例。请准备实例，或在插件设置中启用自动新建并填写镜像和 GPU 规格。', 409);
-  if (!image || !config.gpuSpecUuid) throw invalid('创建前请填写 imageUuid 和 gpuSpecUuid。');
+  if (!image) throw invalid('创建前请填写 imageUuid。');
   const amount = config.reqGpuAmount ?? 1;
   if (!Number.isInteger(amount) || amount < 1 || amount > 4) throw invalid('GPU 数量应为 1 至 4。');
   return {
-    image_uuid: image, gpu_spec_uuid: config.gpuSpecUuid, req_gpu_amount: amount,
+    image_uuid: image, gpu_spec_uuid: gpuSpecUuid, req_gpu_amount: amount,
     data_center_list: config.dataCenterList, cuda_v_from: config.cudaVFrom ?? 118,
     expand_system_disk_by_gb: config.expandSystemDiskByGb ?? 0,
     instance_name: config.instanceName || 'pg-' + recipe.id + '-' + randomUUID().slice(0, 12),
@@ -198,11 +205,14 @@ async function ready(state, signal) {
 }
 
 function resolveInstanceBinding(rows, config) {
-  const binding = config.instanceUuid;
-  if (typeof binding !== 'string' || binding.length !== 8 || rows.some(row => row.uuid === binding)) return config;
+  const binding = bindingOf(config);
+  if (!binding) return { ...config, instanceUuid: '' };
+  if (rows.some(row => row.uuid === binding)) return { ...config, instanceUuid: binding };
+  if (binding.length !== 8) throw boundMissing(binding);
   const candidates = rows.filter(row => row.uuid.startsWith(binding));
   if (candidates.length > 1) throw invalid('实例短 UUID 匹配到多台机器，请填写完整 UUID。');
-  return candidates.length === 1 ? { ...config, instanceUuid: candidates[0].uuid } : config;
+  if (candidates.length === 1) return { ...config, instanceUuid: candidates[0].uuid };
+  throw boundMissing(binding);
 }
 
 async function acquire(state, recipe, config, minimum, signal) {
@@ -236,7 +246,9 @@ async function acquire(state, recipe, config, minimum, signal) {
     else if (previous?.status === 'running' && matches(previous, recipe, config)) return previous;
     else await release(state);
   }
+  const bound = Boolean(bindingOf(config));
   const candidates = rows.filter(r => matches(r, recipe, config));
+  if (bound && !candidates.length) throw boundMissing(bindingOf(config));
   const hot = candidates.find(r => r.status === 'running');
   if (hot) return hot;
   const cold = candidates.find(r => r.status === 'shutdown');
@@ -248,6 +260,7 @@ async function acquire(state, recipe, config, minimum, signal) {
     await own(state, cold.uuid);
   } else {
     if (candidates.length) throw new AutoDLError('BUSY', '匹配实例正在切换状态，已阻止重复创建。', 409);
+    if (bound) throw boundMissing(bindingOf(config));
     const params = createParams(config, recipe);
     await checkWallet(token, minimum, signal);
     signal.throwIfAborted();

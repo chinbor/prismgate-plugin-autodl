@@ -1,12 +1,18 @@
 import { randomInt } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { AutoDLError } from './autodl-api.mjs';
 
 const invalid = message => new AutoDLError('INPUT', message, 400);
 const H3_REFERENCE = 'MiniMaxH3ReferenceToVideo';
-const H3_LORAS = {
-  ref2va: 'minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors',
-  fl2va: 'minimax_h3_fl2v_turbo_4step_v1.2_768p_comfyui_bf16.safetensors',
+const TEMPLATES = {
+  h3i2v: JSON.parse(readFileSync(new URL('./workflows/01-minimax-h3-i2v.json', import.meta.url), 'utf8')),
+  h3ref: JSON.parse(readFileSync(new URL('./workflows/02-minimax-h3-ref2va-lipsync.json', import.meta.url), 'utf8')),
+  qwen: JSON.parse(readFileSync(new URL('./workflows/03-qwen-image-edit-2511.json', import.meta.url), 'utf8')),
+  wan: JSON.parse(readFileSync(new URL('./workflows/04-wan22-i2v.json', import.meta.url), 'utf8')),
 };
+
+const clone = graph => structuredClone(graph);
+const longestSide = (input, fallback) => Math.max(input.width || 0, input.height || 0) || fallback;
 
 export function prepareInputs(recipe, body) {
   const prompt = body.prompt ?? body.input ?? body.messages?.at(-1)?.content;
@@ -30,7 +36,9 @@ export function prepareInputs(recipe, body) {
   const limit = reference ? recipe.maxDurationSec : 15;
   if (recipe.category === 'video' && (!Number.isFinite(duration) || duration < 1 || duration > limit))
     throw invalid('视频时长必须在 1 至 ' + limit + ' 秒之间。');
-  const steps = h3 ? body.steps ?? (reference ? recipe.referenceSteps : recipe.steps) : recipe.steps;
+  const fallbackSteps = h3 ? (reference ? recipe.referenceSteps : 25)
+    : recipe.id === 'wan2.2-i2v-a14b' ? 8 : recipe.steps;
+  const steps = body.steps ?? fallbackSteps;
   if (!Number.isInteger(steps) || steps < 1 || steps > 50) throw invalid('steps 必须为 1 至 50 的整数。');
   return { prompt: prompt.trim(), image, audio, last, reference, width, height, duration, steps };
 }
@@ -53,92 +61,51 @@ export function autogrowPort(info, group, type) {
 }
 
 export function workflow(recipe, input, quantization, referenceInfo, seed = randomInt(2 ** 32)) {
-  const graph = {};
-  const add = (class_type, inputs) => {
-    const id = String(Object.keys(graph).length + 1);
-    graph[id] = { class_type, inputs };
-    return [id, 0];
-  };
-  const { prompt, image, audio, last, width, height, steps } = input;
-  const first = add('LoadImage', { image });
-  const loadModel = unet_name => add('UNETLoader', { unet_name, weight_dtype: 'default' });
-  const lora = (model, lora_name) => add('LoraLoaderModelOnly', { model, lora_name, strength_model: 1 });
-  const clip = (clip_name, type) => add('CLIPLoader', { clip_name, type, device: 'default' });
-  const vae = vae_name => add('VAELoader', { vae_name });
-  const decode = (samples, decoder) => add('VAEDecode', { samples, vae: decoder });
-  const encode = (encoder, text) => add('CLIPTextEncode', { clip: encoder, text });
-  const video = (images, fps, audioTrack) => {
-    const stream = add('CreateVideo', { images, fps, ...(audioTrack && { audio: audioTrack }) });
-    add('SaveVideo', { video: stream, filename_prefix: 'prismgate/video', format: 'mp4', codec: 'auto' });
-  };
-
-  if (recipe.id === 'minimax-h3') {
-    const mode = input.reference ? 'ref2va' : 'fl2va';
-    const suffix = quantization === 'FP8' ? 'fp8_scaled' : 'int8_convrot';
-    const base = quantization === 'GGUF'
-      ? add('UnetLoaderGGUF', { unet_name: 'minimax_h3_' + mode + '_pruned-Q8_0.gguf' })
-      : loadModel('minimax_h3_' + mode + '_pruned_' + suffix + '.safetensors');
-    const model = lora(base, H3_LORAS[mode]);
-    const decoder = vae('minimax_h3_video_vae_int8_convrot.safetensors');
-    const audioVae = vae('minimax_h3_audio_vae_fp32.safetensors');
-    const encoder = clip('qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'minimax');
-    // H3 会向上补齐到 17k+5；先向下对齐，确保输出帧数不会越过时长上限。
-    const length = 5 + 17 * Math.floor((input.duration * 24 - 5) / 17);
-    const common = { clip: encoder, vae: decoder, prompt, width, height, length };
-    const conditioning = input.reference
-      ? add(H3_REFERENCE, {
-          ...common, audio_vae: audioVae, ref_image_size: 'match',
-          [autogrowPort(referenceInfo, 'ref_images', 'IMAGE')]: first,
-          [autogrowPort(referenceInfo, 'ref_audios', 'AUDIO')]: add('LoadAudio', { audio }),
-        })
-      : add('MiniMaxH3ImageToVideo', {
-          ...common, first_frame: first, ...(last && { last_frame: add('LoadImage', { image: last }) }),
-        });
-    const samples = add('SamplerCustomAdvanced', {
-      noise: add('RandomNoise', { noise_seed: seed }),
-      guider: add('BasicGuider', { model, conditioning }),
-      sampler: add('KSamplerSelect', { sampler_name: 'res_multistep' }),
-      sigmas: add('BasicScheduler', { model, scheduler: 'simple', steps, denoise: 1 }),
-      latent_image: [conditioning[0], 1],
-    });
-    video(decode(samples, decoder), 24, add('VAEDecodeAudio', { samples, vae: audioVae }));
-  } else if (recipe.id === 'qwen-image-edit') {
-    const decoder = vae('qwen_image_vae.safetensors');
-    const encoder = clip('qwen_2.5_vl_7b_fp8_scaled.safetensors', 'qwen_image');
-    const checkpoint = loadModel('qwen_image_edit_fp8_e4m3fn.safetensors');
-    const lightning = lora(checkpoint, 'Qwen-Image-Edit-Lightning-4steps-V1.0-bf16.safetensors');
-    const model = add('CFGNorm', { model: add('ModelSamplingAuraFlow', { model: lightning, shift: 3 }), strength: 1 });
-    const pixels = add('ImageScale', {
-      image: first, upscale_method: 'lanczos', width, height, crop: 'center',
-    });
-    const edit = text => add('TextEncodeQwenImageEdit', { clip: encoder, vae: decoder, image: pixels, prompt: text });
-    const samples = add('KSampler', {
-      model, seed, steps, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1,
-      positive: edit(prompt), negative: edit(''), latent_image: add('VAEEncode', { pixels, vae: decoder }),
-    });
-    add('SaveImage', { images: decode(samples, decoder), filename_prefix: 'prismgate/image' });
-  } else {
-    const decoder = vae('wan_2.1_vae.safetensors');
-    const encoder = clip('umt5_xxl_fp8_e4m3fn_scaled.safetensors', 'wan');
-    const fps = 16;
-    const latent = add('WanImageToVideo', {
-      positive: encode(encoder, prompt), negative: encode(encoder, ''), vae: decoder, start_image: first,
-      width, height, length: 1 + 4 * Math.floor((input.duration * fps - 1) / 4), batch_size: 1,
-    });
-    const half = steps / 2;
-    const stage = (level, start, end, samples) => {
-      const base = loadModel('wan2.2_i2v_' + level + '_noise_14B_fp8_scaled.safetensors');
-      const lightning = lora(base, 'wan2.2_i2v_lightx2v_4steps_lora_v1_' + level + '_noise.safetensors');
-      return add('KSamplerAdvanced', {
-        model: add('ModelSamplingSD3', { model: lightning, shift: 5 }),
-        add_noise: start === 0 ? 'enable' : 'disable', noise_seed: seed, steps, cfg: 1,
-        sampler_name: 'euler', scheduler: 'simple', start_at_step: start, end_at_step: end,
-        return_with_leftover_noise: end < steps ? 'enable' : 'disable',
-        positive: latent, negative: [latent[0], 1], latent_image: samples,
-      });
-    };
-    video(decode(stage('low', half, steps, stage('high', 0, half, [latent[0], 2])), decoder), fps);
+  if (recipe.id === 'minimax-h3' && input.reference) {
+    const graph = clone(TEMPLATES.h3ref);
+    graph['233'].inputs.image = input.image;
+    graph['155'].inputs.audio = input.audio;
+    graph['155'].inputs.duration = input.duration;
+    graph['202'].inputs['自定义宽'] = input.width;
+    graph['202'].inputs['自定义高'] = input.height;
+    graph['124'].inputs.steps = input.steps ?? 8;
+    graph['129'].inputs.noise_seed = seed;
+    graph['187'].inputs.text = input.prompt;
+    return graph;
   }
+  if (recipe.id === 'minimax-h3') {
+    const graph = clone(TEMPLATES.h3i2v);
+    graph['114'].inputs.image = input.image;
+    graph['139'].inputs.prompt = input.prompt;
+    graph['122'].inputs['自定义宽'] = input.width;
+    graph['122'].inputs['自定义高'] = input.height;
+    graph['141'].inputs.value = input.duration;
+    graph['133'].inputs.steps = input.steps ?? 25;
+    graph['137'].inputs.noise_seed = seed;
+    if (input.last) graph['144'].inputs.image = input.last;
+    else {
+      delete graph['139'].inputs.last_frame;
+      delete graph['144'];
+    }
+    return graph;
+  }
+  if (recipe.id === 'qwen-image-edit') {
+    const graph = clone(TEMPLATES.qwen);
+    graph['1'].inputs.image = input.image;
+    graph['9'].inputs.prompt = input.prompt;
+    graph['2'].inputs.scale_to_length = longestSide(input, 1536);
+    graph['12'].inputs.steps = input.steps ?? 4;
+    graph['12'].inputs.seed = seed;
+    return graph;
+  }
+  const graph = clone(TEMPLATES.wan);
+  graph['145'].inputs.image = input.image;
+  graph['119'].inputs.text = input.prompt;
+  graph['144'].inputs.value = longestSide(input, 1024);
+  graph['153'].inputs.Number = String(input.duration);
+  graph['160'].inputs.value = input.steps ?? 8;
+  graph['132'].inputs.seed = seed;
+  graph['142'].inputs.seed = seed + 1;
   return graph;
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "@prismgate-community/prismgate-plugin-autodl",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
@@ -32,7 +32,11 @@
     "ssh-askpass.mjs",
     "guardian.mjs",
     "comfyui.mjs",
-    "comfy-workflows.mjs"
+    "comfy-workflows.mjs",
+    "workflows/01-minimax-h3-i2v.json",
+    "workflows/02-minimax-h3-ref2va-lipsync.json",
+    "workflows/03-qwen-image-edit-2511.json",
+    "workflows/04-wan22-i2v.json"
   ],
   "scripts": {
     "test": "node --test"
