@@ -35,10 +35,12 @@
     "ssh-askpass.mjs",
     "guardian.mjs",
     "comfyui.mjs",
-    "comfy-workflows.mjs"
+    "comfy-workflows.mjs",
+    "env-check.mjs"
   ],
   "scripts": {
     "check": "node check.mjs --strict --security",
+    "doctor": "node env-check.mjs",
     "test": "node check.mjs --strict --security && node --test test/plugin.test.mjs"
   }
 }

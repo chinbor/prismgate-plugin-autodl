@@ -3,6 +3,8 @@ import { API, AutoDLError, getWalletBalance, allProInstances } from './autodl-ap
 import { normalizeUrl } from './inference.mjs';
 import { run, shutdown, inspectAccountBinding, configFor, bindKey, discoveryKey } from './runner.mjs';
 import { requireTemplate, templateForAccount, defaultTemplate } from './templates.mjs';
+import { checkLocalEnvironment, formatEnvironmentNote } from './env-check.mjs';
+export { checkLocalEnvironment };
 
 const WEB = 'https://www.autodl.com/';
 const recipes = JSON.parse(readFileSync(new URL('./recipes.json', import.meta.url), 'utf8'));
@@ -43,14 +45,18 @@ export async function readAccountInfo(ctx, { accountId, profileId, account } = {
   };
   if (!row || !row.apiKey?.trim()) return { ...info, note: '请配置 AutoDL 开发者 Token。' };
   const template = templateForAccount(row);
-  const [wallet, rows] = await Promise.all([getWalletBalance(row.apiKey), allProInstances(row.apiKey)]);
+  const [wallet, rows, env] = await Promise.all([
+    getWalletBalance(row.apiKey),
+    allProInstances(row.apiKey),
+    checkLocalEnvironment().catch(() => null),
+  ]);
   const instances = rows.filter(r => ['running', 'shutdown'].includes(r.status))
     .map(({ uuid, status, gpuName, gpuNum, pricePerHour }) => ({
       uuid, status, gpuName, gpuNum, pricePerHour: Number.isFinite(pricePerHour) ? pricePerHour : null,
     }));
   const online = instances.filter(r => r.status === 'running');
   const offline = instances.filter(r => r.status === 'shutdown');
-  const eligibleGpus = [...new Set(instances.filter(r => r.gpuNum > 0).map(r => r.gpuName).filter(Boolean))];
+  const gpuNames = [...new Set(instances.filter(r => r.gpuNum > 0).map(r => r.gpuName).filter(Boolean))];
   const summary = (label, list) => {
     const items = list.map(r => [
       r.gpuName || 'GPU 未知', String(r.uuid).slice(0, 8),
@@ -66,11 +72,18 @@ export async function readAccountInfo(ctx, { accountId, profileId, account } = {
   const discoverNote = discovery && discovery.templateId === template.id && Array.isArray(discovery.verifiedModels)
     ? '已探测可用模型 ' + discovery.verifiedModels.length + '/' + template.models.length
     : '待首次开机探测模型（模板预声明 ' + template.models.length + ' 个）';
+  const envNote = formatEnvironmentNote(env);
   const minimum = configFor(ctx).minBalance ?? 1;
   return {
-    ...info, credits: wallet.assets, runtimeCount: online.length, eligibleGpus, instances,
+    ...info, credits: wallet.assets, instances,
+    metrics: [
+      { key: 'online', label: '在线实例', value: online.length, unit: '台' },
+      { key: 'shutdown', label: '已关机实例', value: offline.length, unit: '台' },
+    ],
     quotaState: wallet.assets < minimum ? 'low' : 'ok',
     note: '模板：' + template.label + '；' + bindNote + '；' + discoverNote +
+      (envNote ? '；' + envNote : '') +
+      (gpuNames.length ? '；显卡型号：' + gpuNames.join('、') : '') +
       '；余额 ¥' + wallet.assets + '，代金券 ¥' + wallet.voucherBalance + '，累计消费 ¥' + wallet.accumulate +
       '，' + summary('在线', online) + '，' + summary('已关机', offline),
   };
@@ -166,9 +179,11 @@ export default ({ provider, failoverError }) => {
       return !ctx.store.read('stopped') && enabled(ctx).length > 0;
     },
     async status(ctx) {
+      const environment = await checkLocalEnvironment().catch(() => null);
       return {
         ...await base.status(ctx), running: await this.isRunning(ctx),
         accountDriver: 'api-key', supportsWebAuth: false,
+        ...(environment ? { environment } : {}),
       };
     },
     async power(ctx, op) {

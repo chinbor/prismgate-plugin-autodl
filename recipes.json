@@ -22,7 +22,7 @@
     "size": "864x480",
     "samplePrompt": "镜头缓缓推近，保持主体与画面风格一致。",
     "input": "提示词 / 参考图 / 可选尾帧",
-    "computeTier": "RTX 5090 32GB",
+    "requiredTier": "RTX 5090 32GB",
     "minVramGb": 32,
     "preferredGpus": ["RTX 5090"],
     "adapter": "comfyui"
@@ -51,7 +51,7 @@
     "size": "768x1344",
     "samplePrompt": "人物面对镜头自然说话，口型与参考音频一致。",
     "input": "提示词 / 参考图 / 参考音频",
-    "computeTier": "RTX 5090 32GB",
+    "requiredTier": "RTX 5090 32GB",
     "minVramGb": 32,
     "preferredGpus": ["RTX 5090"],
     "adapter": "comfyui"
@@ -74,7 +74,7 @@
     "longestSide": 1536,
     "samplePrompt": "保留人物形象，将背景改成清晨的街道。",
     "input": "提示词 / 参考图",
-    "computeTier": "RTX 5090 32GB",
+    "requiredTier": "RTX 5090 32GB",
     "minVramGb": 32,
     "preferredGpus": ["RTX 5090"],
     "adapter": "comfyui"
@@ -97,7 +97,7 @@
     "maxDurationSec": 8,
     "samplePrompt": "镜头缓缓推近，保持主体与画面风格一致。",
     "input": "提示词 / 首帧 / 时长",
-    "computeTier": "RTX 5090 32GB",
+    "requiredTier": "RTX 5090 32GB",
     "minVramGb": 32,
     "preferredGpus": ["RTX 5090"],
     "adapter": "comfyui"

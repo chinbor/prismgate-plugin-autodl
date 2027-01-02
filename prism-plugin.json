@@ -80,11 +80,24 @@
     {
       "kind": "cli",
       "name": "ssh",
-      "optional": true,
+      "label": "OpenSSH 客户端",
+      "optional": false,
       "versionArgs": [
         "-V"
       ],
-      "hint": "经 SSH 转发访问实例内 ComfyUI（端口 6006）和执行增量初始化脚本时需要 OpenSSH。"
+      "command": "ssh -V",
+      "hint": "必需：用于经 SSH 隧道访问实例 ComfyUI（6006 端口）及执行幂等初始化脚本。Windows 可在「设置 → 可选功能」安装 OpenSSH 客户端。"
+    },
+    {
+      "kind": "cli",
+      "name": "node",
+      "label": "Node.js（可选）",
+      "optional": true,
+      "versionArgs": [
+        "-v"
+      ],
+      "command": "node -v",
+      "hint": "可选：PrismGate 内置运行时已可直接驱动断线关机守护；仅在外部命令行独立调试时需要全局 Node.js。"
     }
   ],
   "configSchema": [

@@ -9,6 +9,7 @@ import { runtime, shutdown, keepAliveMsFor, bindKey, discoveryKey } from '../run
 import { prepareInputs, workflow, referenceNode } from '../comfy-workflows.mjs';
 import { TEMPLATES, resolveImagePlan, evaluateObjectInfo } from '../templates.mjs';
 import { bootstrapScriptFor } from '../provision.mjs';
+import { checkLocalEnvironment, setEnvProbe } from '../env-check.mjs';
 import { inspect, evaluateCheckResult } from '../check.mjs';
 
 const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -196,6 +197,11 @@ test('清单权限、accountPrompt 模板下拉、minHostVersion 与精简配置
   assert.ok(pkg.files.includes('templates.json'));
   assert.ok(pkg.files.includes('templates.mjs'));
   assert.ok(pkg.files.includes('provision.mjs'));
+  assert.ok(pkg.files.includes('env-check.mjs'));
+  assert.equal(pkg.version, manifest.version);
+  for (const file of ['AGENTS.md', 'CLAUDE.md', 'GEMINI.md']) assert.ok(!pkg.files.includes(file));
+  assert.deepEqual(manifest.prerequisites.map(p => [p.name, p.optional]), [['ssh', false], ['node', true]]);
+  assert.equal(manifest.prerequisites[0].label, 'OpenSSH 客户端');
   const checked = inspect(pluginDir, { marketStrict: true });
   evaluateCheckResult(checked, { strict: true, security: true });
   assert.equal(checked.security.level, 'pass');
@@ -801,4 +807,66 @@ test('模板解析、幂等脚本生成、configFor 与 failoverError 契约正�
   });
   const built = pluginFactory({ provider: ({ id }) => ({ id }), failoverError });
   assert.equal(typeof built.execute, 'function');
+});
+
+test('内部前置环境检测：SSH 就绪与缺失均能准确反馈到 status 与账号信息中', async t => {
+  t.after(() => setEnvProbe(null));
+  t.mock.method(globalThis, 'fetch', async url => {
+    const parsed = parseUrl(url);
+    if (parsed.pathname.endsWith('/wallet/balance')) return ok({ assets: 5000, voucher_balance: 0, accumulate: 0 });
+    if (parsed.pathname.endsWith('/instance/pro/list')) return ok({ list: [], max_page: 1 });
+    throw new Error('unexpected ' + parsed.pathname);
+  });
+
+  setEnvProbe(async cmd => (cmd === 'ssh'
+    ? { ok: true, name: 'ssh', version: 'OpenSSH_for_Windows_9.5p1', missing: false, error: null }
+    : { ok: true, name: 'node', version: 'v22.14.0', missing: false, error: null }));
+  const envOk = await checkLocalEnvironment({ force: true });
+  assert.equal(envOk.ok, true);
+  assert.equal(envOk.ssh.version, 'OpenSSH_for_Windows_9.5p1');
+
+  const ctx = ctxFor([accountA]);
+  const stOk = await plugin().status(ctx);
+  assert.equal(stOk.environment.ok, true);
+  const infoOk = await plugin().readAccountInfo(ctx, { accountId: 'acc-a' });
+  assert.match(infoOk.note, /环境：SSH 就绪（OpenSSH_for_Windows_9\.5p1）/);
+
+  setEnvProbe(async cmd => (cmd === 'ssh'
+    ? { ok: false, name: 'ssh', version: null, missing: true, error: '未找到命令 ssh' }
+    : { ok: false, name: 'node', version: null, missing: true, error: '未找到命令 node' }));
+  const envMiss = await checkLocalEnvironment({ force: true });
+  assert.equal(envMiss.ok, false);
+  const stMiss = await plugin().status(ctx);
+  assert.equal(stMiss.environment.ok, false);
+  const infoMiss = await plugin().readAccountInfo(ctx, { accountId: 'acc-a' });
+  assert.match(infoMiss.note, /未检测到 OpenSSH/);
+});
+
+test('账号指标与模型目录使用通用字段，显卡去重且排除无卡实例', async t => {
+  t.after(() => setEnvProbe(null));
+  setEnvProbe(async name => ({ name, ok: true, version: 'mock' }));
+  t.mock.method(globalThis, 'fetch', async url => {
+    const { pathname } = parseUrl(url);
+    if (pathname.endsWith('/wallet/balance')) return ok({ assets: 5000, voucher_balance: 0, accumulate: 0 });
+    if (pathname.endsWith('/instance/pro/list')) return ok({ list: [
+      { uuid: 'online-a', status: 'running', gpu_name: 'RTX 5090' },
+      { uuid: 'offline-b', status: 'shutdown', gpu_name: 'RTX 5090' },
+      { uuid: 'offline-c', status: 'shutdown', gpu_name: 'A100' },
+      { uuid: 'offline-d', status: 'shutdown', gpu_name: 'T4', gpu_num: 0 },
+    ], max_page: 1 });
+    throw new Error('unexpected ' + pathname);
+  });
+  const ctx = ctxFor([accountA]);
+  const provider = plugin();
+  const info = await provider.readAccountInfo(ctx, { accountId: accountA.id });
+  for (const key of ['eligibleGpus', 'runtimeCount', 'computeUnits', 'unitsPerHour']) assert.ok(!(key in info), key);
+  assert.deepEqual(info.metrics.map(m => [m.label, m.value]), [['在线实例', 1], ['已关机实例', 3]]);
+  assert.match(info.note, /显卡型号：RTX 5090、A100；/);
+  for (const models of [provider.discoverModels(ctx, accountA), await provider.models(ctx), await provider.models(ctxFor([]))]) {
+    assert.equal(models.length, 4);
+    for (const model of models) {
+      assert.equal(model.requiredTier, 'RTX 5090 32GB');
+      assert.ok(!('computeTier' in model));
+    }
+  }
 });
