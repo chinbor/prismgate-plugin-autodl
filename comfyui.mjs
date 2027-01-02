@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { API, AutoDLError } from './autodl-api.mjs';
 import { normalizeUrl, result } from './inference.mjs';
-import { workflow } from './comfy-workflows.mjs';
+import { referenceNode, workflow } from './comfy-workflows.mjs';
 
 const MiB = 1024 * 1024;
 const MAX_OUTPUT = 22 * MiB;
+const MAX_OBJECT_INFO = 24 * MiB;
 const safeId = /^[A-Za-z0-9_-]{1,128}$/;
 const failure = (code, message, status) => new AutoDLError('COMFY_' + code, message, status);
 
@@ -51,8 +52,8 @@ function requireOk(res, message) {
   throw failure('HTTP', message + '（HTTP ' + res.status + '）。', res.status >= 500 ? 503 : 502);
 }
 
-async function json(res) {
-  try { return JSON.parse(await bounded(res, 8 * MiB)); }
+async function json(res, limit = 8 * MiB) {
+  try { return JSON.parse(await bounded(res, limit)); }
   catch { throw failure('RESPONSE', 'ComfyUI 返回了无法读取的任务数据。'); }
 }
 
@@ -65,6 +66,16 @@ export async function probeComfy(endpoint, signal) {
   requireOk(res, '无法读取 ComfyUI 系统状态');
   await res.body?.cancel();
   return true;
+}
+
+export async function readObjectInfo(endpoint, signal) {
+  const res = await comfyRequest(endpoint, '/object_info', signal);
+  requireOk(res, '无法读取 ComfyUI 节点清单');
+  const data = await json(res, MAX_OBJECT_INFO);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw failure('RESPONSE', 'ComfyUI 节点清单格式无效。');
+  }
+  return data;
 }
 
 function dataBody(input, kind) {
@@ -104,18 +115,24 @@ async function upload(endpoint, media, signal) {
 export function comfyMedia(payload) {
   return {
     image: dataBody(payload.image, 'image'),
-    audio: payload.reference && dataBody(payload.audio, 'audio'),
+    audio: payload.audio != null && dataBody(payload.audio, 'audio'),
     last: payload.last != null && dataBody(payload.last, 'image'),
   };
 }
 
 export async function submitComfy(endpoint, recipe, payload, quantization, signal, media = comfyMedia(payload)) {
   const { image, audio, last } = media;
+  let referenceInfo;
+  if (recipe.id === 'minimax-h3-ref2va') {
+    const res = await comfyRequest(endpoint, '/object_info/' + referenceNode, signal);
+    requireOk(res, '无法读取 MiniMax H3 节点定义');
+    referenceInfo = (await json(res))[referenceNode];
+  }
   const graph = workflow(recipe, {
     ...payload, image: await upload(endpoint, image, signal),
     audio: audio && await upload(endpoint, audio, signal),
     last: last && await upload(endpoint, last, signal),
-  }, quantization);
+  }, quantization, referenceInfo);
   const headers = { 'Content-Type': 'application/json' };
   const free = await comfyRequest(endpoint, '/free', signal, {
     method: 'POST', headers, body: JSON.stringify({ unload_models: true, free_memory: true }),
@@ -131,9 +148,10 @@ export async function submitComfy(endpoint, recipe, payload, quantization, signa
     if (typeof id !== 'string' || !safeId.test(id)) throw failure('RESPONSE', 'ComfyUI 未返回有效任务 ID。');
     return id;
   } catch (err) {
-    // 响应丢失时远程仍可能已受理，禁止换号重放。
+    // 响应丢失时远程仍可能已受理，标记为结果未知且禁止换号重放。
     const uncertain = err instanceof AutoDLError ? err : failure('SUBMIT', 'ComfyUI 提交结果未确认。');
     uncertain.retryable = false;
+    uncertain.state = 'unknown';
     throw uncertain;
   }
 }
@@ -150,15 +168,24 @@ export async function readComfy(endpoint, recipe, id, signal) {
 
   const video = recipe.category === 'video';
   const fields = video ? ['videos', 'gifs', 'images'] : ['images'];
-  const ext = video ? /\.mp4$/i : /\.png$/i;
+  const ext = video ? /\.mp4$/i : /\.(?:png|jpe?g|webp)$/i;
   const files = Object.values(history.outputs || {}).flatMap(output => fields.flatMap(field =>
     Array.isArray(output?.[field]) ? output[field] : []));
-  const file = files.find(item => item?.type === 'output' && typeof item.filename === 'string' && ext.test(item.filename));
+  const candidates = files.filter(item => item?.type === 'output' && typeof item.filename === 'string' && ext.test(item.filename));
+  const file = (video && candidates.find(item => /-audio\.mp4$/i.test(item.filename))) || candidates[0];
   if (!file) throw failure('OUTPUT', 'ComfyUI 已结束，但未返回预期的媒体文件。');
   const query = new URLSearchParams({ filename: file.filename, subfolder: file.subfolder || '', type: 'output' });
   const data = await comfyRequest(endpoint, '/view?' + query, signal);
   requireOk(data, '无法下载 ComfyUI 输出');
-  return result(recipe, { b64_json: (await bounded(data, MAX_OUTPUT)).toString('base64') });
+  const mime = video
+    ? 'video/mp4'
+    : /\.jpe?g$/i.test(file.filename)
+      ? 'image/jpeg'
+      : /\.webp$/i.test(file.filename)
+        ? 'image/webp'
+        : 'image/png';
+  const b64 = (await bounded(data, MAX_OUTPUT)).toString('base64');
+  return result(recipe, { b64_json: 'data:' + mime + ';base64,' + b64 });
 }
 
 export async function waitComfy(endpoint, recipe, id, signal) {

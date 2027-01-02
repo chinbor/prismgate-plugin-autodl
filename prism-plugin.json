@@ -1,7 +1,8 @@
 {
   "id": "autodl",
-  "version": "2.5.0",
+  "version": "3.1.0",
   "protocolVersion": 1,
+  "minHostVersion": "3.0.0-beta.2",
   "name": "AutoDL 云算力",
   "family": "AutoDL",
   "service": "autodl",
@@ -17,10 +18,26 @@
     "hideBaseUrl": true,
     "extraFields": [
       {
+        "key": "templateId",
+        "label": "算力与工作流模板",
+        "type": "select",
+        "default": "short-drama-5090",
+        "description": "登录本身 0 费用，不自动建机；首次真正调用生成时按所选模板自动准备实例与模型。",
+        "options": [
+          {
+            "value": "short-drama-5090",
+            "label": "RTX 5090 短剧四合一（H3 / Qwen / Wan2.2）",
+            "description": "RTX 5090 32GB · MiniMax H3 图生视频/口型、Qwen-Image-Edit 2511、Wan2.2 I2V"
+          }
+        ]
+      },
+      {
         "key": "instanceUuid",
-        "label": "绑定机器实例 ID（可选）",
-        "placeholder": "已有 Pro 实例填完整 UUID 或 8 位短 ID；留空则自动匹配或按需创建",
-        "optional": true
+        "label": "已有实例 ID（可选）",
+        "type": "string",
+        "optional": true,
+        "placeholder": "留空则首次调用时自动复用匹配实例或按模板建机",
+        "description": "如已有现成实例，可填完整 UUID 或 8 位短 ID 固定绑定"
       }
     ]
   },
@@ -28,22 +45,29 @@
     "image",
     "video"
   ],
-  "summary": "调度 AutoDL GPU 实例，使用常驻 ComfyUI 进行图像编辑与异步视频生成。",
+  "summary": "用 AutoDL.art 实例按模板调度 RTX 5090，登录 0 费用，首次调用按模板自动准备实例、初始化工作流并探测真实可用模型。",
   "riskNote": "唤醒及新建会计费，关机后存储仍可能收费",
   "notices": [
-    "开发者 Token 仅填入默认地址账号，直连需使用服务自己的密钥。",
-    "智能调度模式可唤醒匹配的关机实例。仅复用模式只选择已开机实例。",
-    "插件仅关停自己启动的资源。若断网、强制退出或关机失败，请立即核对控制台。"
+    "添加账号时只校验 Token 与所选模板，不建机、不开机、不产生费用。",
+    "首次调用生成时按模板优先复用已有匹配实例；无匹配实例时优先使用模板自有应用镜像（发布后填入 templates.json 即可自动切换并跳过增量脚本），未配置自有镜像时自动回退公开底座并执行幂等增量初始化。",
+    "插件仅关停自己唤醒或新建的实例。若断网、强制退出或关机失败，请立即核对 AutoDL 控制台。"
   ],
+  "usage": {
+    "summary": "填写昵称、AutoDL 开发者 Token 并选择运行模板即可接入；首次生成自动完成机器准备与模型能力发现。",
+    "steps": [
+      "在 AutoDL 控制台获取开发者 Token，添加账号时填写昵称、Token 并选择运行模板（登录 0 费用）。",
+      "如需绑定某台已有实例，可在可选字段填写完整 UUID 或 8 位短 ID；留空则自动复用或首次调用按模板新建。",
+      "直接提交模板暴露的模型；首次开机自动完成环境校验与 /object_info 模型发现，空闲后自动关机。"
+    ],
+    "note": "故障转移由宿主处理。插件只在任务受理前返回可重试信号。"
+  },
   "permissions": {
     "network": [
-      "api.autodl.com",
-      "www.autodl.com",
-      "*.seetacloud.com",
+      "www.autodl.art",
+      "autodl.art",
       "*.autodl.com",
-      "*.autodl.pro",
-      "huggingface.co",
-      "hf-mirror.com"
+      "*.seetacloud.com",
+      "*.autodl.pro"
     ],
     "cli": [
       "ssh",
@@ -60,44 +84,16 @@
       "versionArgs": [
         "-V"
       ],
-      "hint": "经 SSH 转发访问实例内 ComfyUI 时需要 OpenSSH。"
+      "hint": "经 SSH 转发访问实例内 ComfyUI（端口 6006）和执行增量初始化脚本时需要 OpenSSH。"
     }
   ],
   "configSchema": [
-    {
-      "key": "executionMode",
-      "label": "执行模式",
-      "type": "select",
-      "default": "auto",
-      "description": "仅复用模式只选择开机实例。智能调度优先复用，再唤醒已关机的匹配实例，启用自动创建后才会按需建机。直连模式使用 API 账号里的独立推理地址。",
-      "options": [
-        {
-          "value": "reuse-only",
-          "label": "仅复用开机实例"
-        },
-        {
-          "value": "auto",
-          "label": "智能调度"
-        },
-        {
-          "value": "http-direct",
-          "label": "仅直连 HTTP 推理服务"
-        }
-      ]
-    },
-    {
-      "key": "instanceUuid",
-      "label": "绑定 Pro 实例 UUID",
-      "type": "string",
-      "default": "",
-      "description": "可填写完整 UUID 或账户摘要中唯一的 8 位短 UUID。账号上填写的实例 ID 优先于本项。留空时按配方的 GPU 型号和显存要求匹配。"
-    },
     {
       "key": "idleAutoStopSec",
       "label": "空闲自动关机秒数",
       "type": "number",
       "default": 300,
-      "description": "只适用于插件启动的实例。设为 0 时任务完成后立即关机。",
+      "description": "生成结束后，插件唤醒或新建的实例空闲达到该秒数后关机。设为 0 时任务完成后立即关机。",
       "min": 0,
       "max": 86400,
       "step": 1
@@ -110,88 +106,6 @@
       "description": "现金余额低于该金额时拒绝开机或新建实例。",
       "min": 0,
       "step": 0.01
-    },
-    {
-      "key": "autoCreate",
-      "label": "无匹配实例时自动创建新机",
-      "type": "boolean",
-      "default": true,
-      "description": "智能调度找不到匹配实例时，允许按指定规格和镜像新建。"
-    },
-    {
-      "key": "gpuSpecUuid",
-      "label": "建机 GPU 规格",
-      "type": "select",
-      "default": "5090-p",
-      "description": "自动建机使用的 GPU 规格。默认 RTX 5090 32GB，对齐短剧镜像。",
-      "options": [
-        { "value": "5090-p", "label": "RTX 5090 32GB（推荐 · 短剧镜像默认）" },
-        { "value": "4090D", "label": "RTX 4090D 24GB（性价比）" },
-        { "value": "v-48g", "label": "RTX 4090 48GB" },
-        { "value": "v-32g-p", "label": "RTX 4080S 32GB" },
-        { "value": "pro6000-p", "label": "RTX PRO 6000 96GB" },
-        { "value": "h800", "label": "H800 80GB" },
-        { "value": "v-48g-350w", "label": "RTX 3090 48GB" }
-      ]
-    },
-    {
-      "key": "imageUuid",
-      "label": "建机镜像 UUID",
-      "type": "string",
-      "default": "",
-      "description": "自动建机使用的私有镜像 UUID。"
-    },
-    {
-      "key": "transport",
-      "label": "实例推理协议",
-      "type": "select",
-      "default": "ssh",
-      "description": "经 SSH 访问实例回环地址上的 ComfyUI，或使用已配置的 HTTP 服务地址。",
-      "options": [
-        {
-          "value": "ssh",
-          "label": "SSH"
-        },
-        {
-          "value": "http",
-          "label": "HTTP"
-        }
-      ]
-    },
-    {
-      "key": "quantization",
-      "label": "MiniMax-H3 量化格式",
-      "type": "select",
-      "default": "INT8",
-      "description": "MiniMax H3 默认 INT8 ConvRot。GGUF 需要镜像安装带 H3 支持的 ComfyUI-GGUF。",
-      "options": [
-        {
-          "value": "INT8",
-          "label": "INT8"
-        },
-        {
-          "value": "GGUF",
-          "label": "GGUF"
-        },
-        {
-          "value": "FP8",
-          "label": "FP8"
-        }
-      ]
-    },
-    {
-      "key": "hfMirror",
-      "label": "Hugging Face 镜像",
-      "type": "string",
-      "default": "https://hf-mirror.com",
-      "description": "准备 ComfyUI 镜像时使用的 HTTPS 镜像地址。常驻进程需在启动前配置 HF_ENDPOINT。留空表示官方源。"
-    },
-    {
-      "key": "keyOnly",
-      "label": "SSH 仅使用私钥认证",
-      "type": "boolean",
-      "default": false,
-      "description": "开启后仅进行非交互式公钥认证。"
     }
   ]
 }

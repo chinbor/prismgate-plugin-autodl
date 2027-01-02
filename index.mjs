@@ -1,49 +1,37 @@
 import { readFileSync } from 'node:fs';
 import { API, AutoDLError, getWalletBalance, allProInstances } from './autodl-api.mjs';
 import { normalizeUrl } from './inference.mjs';
-import { run, shutdown } from './runner.mjs';
+import { run, shutdown, inspectAccountBinding, configFor, bindKey, discoveryKey } from './runner.mjs';
+import { requireTemplate, templateForAccount, defaultTemplate } from './templates.mjs';
 
 const WEB = 'https://www.autodl.com/';
 const recipes = JSON.parse(readFileSync(new URL('./recipes.json', import.meta.url), 'utf8'));
-const storeKey = 'ext-accounts/autodl';
-const isApiAccount = a => a.mode !== 'web' && !!a.apiKey?.trim();
-const accounts = ctx => (ctx.store.read(storeKey) || []).filter(isApiAccount);
-const enabled = (ctx, id) => accounts(ctx).filter(a => a.enabled !== false && (!id || a.id === id));
-const cloneMeta = meta => (meta && typeof meta === 'object' && !Array.isArray(meta) ? { ...meta } : undefined);
+const recipeMap = new Map(recipes.map(item => [item.id, item]));
 
-function extraMeta(args = {}) {
-  const prev = cloneMeta(args.meta) || {};
-  const raw = prev.instanceUuid ?? args.instanceUuid ?? args.extraFields?.instanceUuid;
-  if (typeof raw === 'string') {
-    const instanceUuid = raw.trim();
-    if (instanceUuid) prev.instanceUuid = instanceUuid;
-    else delete prev.instanceUuid;
-  }
-  return Object.keys(prev).length ? prev : undefined;
+function listAccounts(ctx) {
+  const rows = ctx.accounts?.list?.() ?? ctx.store?.read?.('ext-accounts/autodl') ?? [];
+  return rows.filter(a => a?.apiKey?.trim() && a.mode !== 'web');
 }
 
-function persistAccountMeta(ctx, args = {}) {
-  if (typeof ctx.store?.save !== 'function') return;
-  const list = ctx.store.read(storeKey) || [];
-  const apiKey = String(args.apiKey || '').trim();
-  const target = args.id
-    ? list.find(item => item.id === args.id)
-    : [...list].reverse().find(item => item.mode !== 'web' && item.apiKey === apiKey);
-  if (!target) return;
-  const meta = extraMeta({ ...args, meta: { ...cloneMeta(target.meta), ...cloneMeta(args.meta) } });
-  if (meta) target.meta = meta;
-  else delete target.meta;
-  ctx.store.save(storeKey, list);
-}
+const enabled = (ctx, id) => listAccounts(ctx).filter(a => a.enabled !== false && (!id || a.id === id));
 
-// 只过滤 SDK 的只读视图，增删改仍使用完整列表，保留历史网页记录。
-function apiView(ctx) {
-  return { ...ctx, store: { read: key => key === storeKey ? accounts(ctx) : ctx.store.read(key) } };
+function modelsForAccount(ctx, account) {
+  const template = templateForAccount(account);
+  const discovery = ctx?.store?.read?.(discoveryKey(account.id));
+  const useVerified = discovery &&
+    discovery.templateId === template.id &&
+    Array.isArray(discovery.verifiedModels);
+  const allowedIds = useVerified ? discovery.verifiedModels : template.models;
+  return {
+    template,
+    verified: Boolean(useVerified),
+    recipes: allowedIds.map(id => recipeMap.get(id)).filter(Boolean),
+  };
 }
 
 export const guides = () => [{
   id: 'autodl-token', title: '打开 AutoDL 控制台获取开发者 Token',
-  description: '进入账号 → 设置 → 开发者 Token，添加 API 账号时保留默认地址。自定义推理地址仅填写对应服务的密钥。',
+  description: '进入账号 → 设置 → 开发者 Token，添加账号时填昵称、Token 并选择运行模板（登录本身 0 费用，不自动建机）。',
   url: WEB, urlLabel: '打开 AutoDL 控制台获取开发者 Token ↗',
 }];
 
@@ -53,8 +41,8 @@ export async function readAccountInfo(ctx, { accountId, profileId, account } = {
     source: 'AutoDL', checkedAt: Date.now(), quotaState: 'unknown',
     creditsLabel: '余额', creditsCurrency: '¥', identityMissingHint: '未识别当前 AutoDL 账号',
   };
-  if (!row || !isApiAccount(row)) return { ...info, note: '请配置 AutoDL 开发者 Token。' };
-  if (normalizeUrl(row.baseUrl) !== API) return { ...info, note: '直连推理服务，未查询 AutoDL 钱包。' };
+  if (!row || !row.apiKey?.trim()) return { ...info, note: '请配置 AutoDL 开发者 Token。' };
+  const template = templateForAccount(row);
   const [wallet, rows] = await Promise.all([getWalletBalance(row.apiKey), allProInstances(row.apiKey)]);
   const instances = rows.filter(r => ['running', 'shutdown'].includes(r.status))
     .map(({ uuid, status, gpuName, gpuNum, pricePerHour }) => ({
@@ -65,74 +53,113 @@ export async function readAccountInfo(ctx, { accountId, profileId, account } = {
   const eligibleGpus = [...new Set(instances.filter(r => r.gpuNum > 0).map(r => r.gpuName).filter(Boolean))];
   const summary = (label, list) => {
     const items = list.map(r => [
-      r.gpuName || 'GPU 未知', r.uuid.slice(0, 8),
+      r.gpuName || 'GPU 未知', String(r.uuid).slice(0, 8),
       r.pricePerHour === null ? '时价未知' : '¥' + r.pricePerHour + '/小时',
     ].join(' · '));
     return label + ' ' + list.length + ' 台' + (items.length ? ' (' + items.join('、') + ')' : '');
   };
-  const minimum = configFor(ctx, row).minBalance ?? 1;
+  const binding = ctx?.store?.read?.(bindKey(row.id));
+  const discovery = ctx?.store?.read?.(discoveryKey(row.id));
+  const bindNote = binding?.uuid
+    ? '实例 ' + String(binding.uuid).slice(0, 8) + '（' + binding.mode + '）'
+    : '待首次调用按模板自动建机（当前 0 盘费）';
+  const discoverNote = discovery && discovery.templateId === template.id && Array.isArray(discovery.verifiedModels)
+    ? '已探测可用模型 ' + discovery.verifiedModels.length + '/' + template.models.length
+    : '待首次开机探测模型（模板预声明 ' + template.models.length + ' 个）';
+  const minimum = configFor(ctx).minBalance ?? 1;
   return {
     ...info, credits: wallet.assets, runtimeCount: online.length, eligibleGpus, instances,
     quotaState: wallet.assets < minimum ? 'low' : 'ok',
-    note: '余额 ¥' + wallet.assets + '，代金券 ¥' + wallet.voucherBalance + '，累计消费 ¥' + wallet.accumulate +
+    note: '模板：' + template.label + '；' + bindNote + '；' + discoverNote +
+      '；余额 ¥' + wallet.assets + '，代金券 ¥' + wallet.voucherBalance + '，累计消费 ¥' + wallet.accumulate +
       '，' + summary('在线', online) + '，' + summary('已关机', offline),
   };
 }
 
-export function configFor(ctx, account, recipe) {
-  const legacy = ctx.store.read('autodl-config');
-  const local = legacy?.accounts?.[account.id];
-  const standard = ctx.config?.get?.() ?? ctx.getConfig?.() ?? ctx.store?.read?.('plugin-config/autodl');
-  // 界面设置优先。旧配置保留按模型、账号和账号下模型覆盖的顺序。
-  const merged = {
-    ...(legacy ? {} : { autoCreate: true, transport: 'ssh', gpuSpecUuid: '5090-p' }),
-    ...legacy, ...legacy?.recipes?.[recipe?.id], ...local, ...local?.recipes?.[recipe?.id],
-    ...standard,
-  };
-  const accountBound = typeof account?.meta?.instanceUuid === 'string' ? account.meta.instanceUuid.trim() : '';
-  const globalBound = typeof merged.instanceUuid === 'string' ? merged.instanceUuid.trim() : '';
-  return { ...merged, instanceUuid: accountBound || globalBound };
-}
-
-const FAILOVER_COOLDOWN_MS = {
-  AUTODL_LOW_BALANCE: 300000,
-  AUTODL_RATE_LIMITED: 60000,
-  AUTODL_NO_STOCK: 120000,
+const FAILOVER = {
+  AUTODL_LOW_BALANCE: { retryAfterMs: 300000, status: 429 },
+  AUTODL_RATE_LIMITED: { retryAfterMs: 60000, status: 429 },
+  AUTODL_NO_STOCK: { retryAfterMs: 120000, status: 429 },
+  AUTODL_FORBIDDEN: { retryAfterMs: 300000, status: 403 },
+  AUTODL_CREATE_FORBIDDEN: { retryAfterMs: 300000, status: 403 },
 };
 
-function failure(err, task = false) {
-  if (task || err.retryable === false) {
-    const known = err instanceof AutoDLError;
-    return { status: known ? err.status : 502, retryable: false, state: 'failed', body: {
-      code: known ? err.code : 'AUTODL_FAILURE',
-      error: known ? err.message : '请求中断或响应无效，请检查服务和 AutoDL 控制台。',
-      retryable: false,
-    } };
-  }
-  if (err instanceof AutoDLError) {
-    const retryAfterMs = FAILOVER_COOLDOWN_MS[err.code];
-    if (retryAfterMs) {
-      return {
-        status: 429,
-        retryable: true,
-        cooldownScope: 'account',
-        retryAfterMs,
-        body: {
-          code: err.code,
-          error: err.message,
-          retryable: true,
-          cooldownScope: 'account',
-          retryAfterMs,
-        },
-      };
-    }
-    return { status: err.status, body: { code: err.code, error: err.message } };
-  }
-  return { status: 502, body: { code: 'AUTODL_FAILURE', error: '请求中断或响应无效，请检查服务和 AutoDL 控制台。' } };
+function localFailover(err) {
+  return {
+    status: err.status === 403 ? 403 : 429,
+    retryable: true,
+    cooldownScope: 'account',
+    retryAfterMs: err.retryAfterMs,
+    body: { code: err.code, error: err.message, retryable: true, cooldownScope: 'account', retryAfterMs: err.retryAfterMs },
+  };
 }
 
-export default ({ provider }) => {
+export default ({ provider, failoverError }) => {
   const base = provider({ id: 'autodl', defaultUrl: API, guides });
+  const failOver = typeof failoverError === 'function' ? failoverError : options => localFailover({
+    ...options, code: options.code, message: options.error, status: options.status, retryAfterMs: options.retryAfterMs,
+  });
+
+  function failure(err, task = false) {
+    if (task || err.retryable === false) {
+      const known = err instanceof AutoDLError;
+      return { status: known ? err.status : 502, retryable: false, state: err.state || 'failed', body: {
+        code: known ? err.code : 'AUTODL_FAILURE',
+        error: known ? err.message : '请求中断或响应无效，请检查服务和 AutoDL 控制台。',
+        retryable: false,
+      } };
+    }
+    if (err instanceof AutoDLError) {
+      const plan = FAILOVER[err.code];
+      if (plan) {
+        return failOver({
+          status: plan.status, cooldownScope: 'account', retryAfterMs: plan.retryAfterMs,
+          code: err.code, error: err.message,
+        });
+      }
+      return { status: err.status, retryable: false, body: { code: err.code, error: err.message, retryable: false } };
+    }
+    return { status: 502, retryable: false, body: { code: 'AUTODL_FAILURE', error: '请求中断或响应无效，请检查服务和 AutoDL 控制台。', retryable: false } };
+  }
+
+  function buildCatalog(ctx, activeAccounts, liveAccountIds) {
+    const liveSet = new Set(liveAccountIds);
+    if (!activeAccounts.length) {
+      const fallbackModels = defaultTemplate().models.map(id => recipeMap.get(id)).filter(Boolean);
+      return fallbackModels.map(recipe => ({
+        ...recipe, source: 'capability', offline: true,
+        accountId: undefined, accountIds: [], quotaState: 'unknown',
+        eligibleAccountCount: 0, totalAccountCount: 0, unavailableReason: 'offline',
+      }));
+    }
+    const perModel = new Map();
+    for (const account of activeAccounts) {
+      const { recipes: accRecipes, verified } = modelsForAccount(ctx, account);
+      const isLive = liveSet.has(account.id);
+      for (const recipe of accRecipes) {
+        let entry = perModel.get(recipe.id);
+        if (!entry) {
+          entry = { recipe, accountIds: [], live: false, verified: false };
+          perModel.set(recipe.id, entry);
+        }
+        entry.accountIds.push(account.id);
+        if (isLive) entry.live = true;
+        if (verified) entry.verified = true;
+      }
+    }
+    return [...perModel.values()].map(({ recipe, accountIds, live, verified }) => ({
+      ...recipe,
+      source: live || verified ? 'live' : 'capability',
+      offline: !accountIds.length,
+      accountId: accountIds[0],
+      accountIds,
+      quotaState: 'unknown',
+      eligibleAccountCount: accountIds.length,
+      totalAccountCount: accountIds.length,
+      unavailableReason: accountIds.length ? null : 'offline',
+    }));
+  }
+
   return {
     id: base.id, guides, readAccountInfo,
     async isRunning(ctx) {
@@ -140,7 +167,7 @@ export default ({ provider }) => {
     },
     async status(ctx) {
       return {
-        ...await base.status(apiView(ctx)), running: await this.isRunning(ctx),
+        ...await base.status(ctx), running: await this.isRunning(ctx),
         accountDriver: 'api-key', supportsWebAuth: false,
       };
     },
@@ -152,27 +179,40 @@ export default ({ provider }) => {
     async accounts(ctx, op, args = {}) {
       if (op === 'addAccount') op = 'login';
       if (args.id && ['login', 'toggleAccount', 'removeAccount'].includes(op) &&
-          !accounts(ctx).some(a => a.id === args.id)) throw Error('找不到该 API 账号');
-      if (op === 'login') args = { ...args, label: args.label || 'AutoDL', baseUrl: normalizeUrl(args.baseUrl) };
+          !listAccounts(ctx).some(a => a.id === args.id) && op !== 'login') throw Error('找不到该 API 账号');
+      const beforeIds = new Set(listAccounts(ctx).map(a => a.id));
+      if (op === 'login') {
+        const template = requireTemplate(args.meta?.templateId);
+        const nextMeta = { ...(args.meta || {}), templateId: template.id };
+        args = { ...args, label: args.label || 'AutoDL', baseUrl: normalizeUrl(args.baseUrl), meta: nextMeta };
+      }
       if (args.id && (op === 'login' || op === 'removeAccount' || (op === 'toggleAccount' && !args.enabled))) {
         const old = enabled(ctx, args.id)[0];
         if (old) await shutdown(old);
       }
-      if (op !== 'accounts') {
-        const previous = args.id ? cloneMeta(accounts(ctx).find(item => item.id === args.id)?.meta) : undefined;
-        const result = await base.accounts(ctx, op, args);
-        if (op === 'login') persistAccountMeta(ctx, { ...args, meta: { ...previous, ...cloneMeta(args.meta) } });
-        return result;
+      const result = await base.accounts(ctx, op, args);
+      if (op === 'removeAccount' && args.id) {
+        ctx.store?.save?.(bindKey(args.id), null);
+        ctx.store?.save?.(discoveryKey(args.id), null);
       }
-      const stored = accounts(ctx);
-      const rows = await base.accounts(apiView(ctx), op, args);
-      for (const row of rows) {
-        row.mode = 'api-key';
-        const meta = cloneMeta(stored.find(item => item.id === row.id)?.meta);
-        if (meta) row.meta = meta;
+      if (op === 'login') {
+        const rows = listAccounts(ctx);
+        const account = (args.id && rows.find(a => a.id === args.id)) ||
+          rows.find(a => a.apiKey?.trim() === String(args.apiKey || '').trim()) || rows.at(-1);
+        if (!account) throw new AutoDLError('ACCOUNT_REQUIRED', '登录后未找到 AutoDL 账号。', 401);
+        try {
+          await inspectAccountBinding(account, ctx, ctx.signal);
+        } catch (err) {
+          if (!beforeIds.has(account.id)) {
+            await base.accounts(ctx, 'removeAccount', { id: account.id }).catch(() => {});
+          }
+          throw err;
+        }
       }
+      if (op !== 'accounts') return result;
+      for (const row of result) row.mode = 'api-key';
       if (args.includeBenefits) {
-        await Promise.all(rows.map(async row => {
+        await Promise.all(result.map(async row => {
           if (!row.enabled || args.pausedAccountIds?.includes(row.id)) return;
           try { row.accountInfo = await readAccountInfo(ctx, { accountId: row.id }); }
           catch (err) {
@@ -183,46 +223,56 @@ export default ({ provider }) => {
           }
         }));
       }
-      return rows;
+      return result;
     },
     endpoint(ctx, { accountId } = {}) {
       const account = enabled(ctx, accountId)[0];
       if (!account || ctx.store.read('stopped')) throw Error('请启用插件并配置 AutoDL 账号。');
-      // 新宿主按 execution: 'plugin' 回调 execute；保留 mode: 'web' 供旧宿主平滑过渡。
-      return { execution: 'plugin', mode: 'web', accountId: account.id, baseUrl: normalizeUrl(account.baseUrl),
-        revision: account.revision };
+      return { execution: 'plugin', mode: 'web', accountId: account.id, baseUrl: API, revision: account.revision };
+    },
+    discoverModels(ctx, account) {
+      if (!account?.apiKey?.trim() || account.enabled === false) return [];
+      const { recipes: accRecipes, verified } = modelsForAccount(ctx, account);
+      return accRecipes.map(recipe => ({
+        ...recipe,
+        source: verified ? 'live' : 'capability',
+        accountId: account.id,
+      }));
     },
     async models(ctx, args = {}) {
       const active = enabled(ctx, args.accountId);
       const candidates = ctx.store.read('stopped') ? [] : active.filter(a => !args.pausedAccountIds?.includes(a.id));
       const checks = await Promise.allSettled(candidates.map(async account => {
-        if (normalizeUrl(account.baseUrl) !== API) return;
         await getWalletBalance(account.apiKey, ctx.signal);
         return account.id;
       }));
       const live = checks.flatMap(check => check.status === 'fulfilled' && check.value ? [check.value] : []);
-      const ids = live.length ? live : candidates.map(a => a.id);
-      return recipes.map(recipe => ({
-        ...recipe, source: live.length ? 'live' : 'capability', offline: !ids.length, accountId: ids[0], accountIds: ids,
-        quotaState: 'unknown', eligibleAccountCount: ids.length, totalAccountCount: active.length,
-        unavailableReason: ids.length ? null : 'offline',
-      }));
+      return buildCatalog(ctx, candidates, live);
     },
     async execute(ctx, req = {}) {
       const body = req.body || req;
-      const recipe = recipes.find(r => r.id === (req.model || body.model));
+      const recipe = recipeMap.get(req.model || body.model);
       if (!recipe) return failure(new AutoDLError('UNKNOWN_MODEL', '未知的 AutoDL 模型。', 400), req.task);
       const account = enabled(ctx, req.accountId)[0];
       if (!account || ctx.store.read('stopped'))
-        return failure(new AutoDLError('ACCOUNT_REQUIRED', '请启用插件并配置 AutoDL 开发者 Token 或推理服务账号。', 401), req.task);
-      try { return await run(account, recipe, body, configFor(ctx, account, recipe), ctx, req); }
+        return failure(new AutoDLError('ACCOUNT_REQUIRED', '请启用插件并配置 AutoDL 开发者 Token。', 401), req.task);
+      try { return await run(account, recipe, body, configFor(ctx), ctx, req); }
       catch (err) { return failure(err, req.task); }
     },
     async testModel(ctx, args = {}) {
       const start = Date.now();
-      const recipe = recipes.find(r => r.id === args.model);
+      const recipe = recipeMap.get(args.model);
       const response = await this.execute(ctx, { ...args, prompt: args.prompt || recipe?.samplePrompt });
-      if (response.status === 202) return { ok: true, state: response.state, remote: response.remote, text: '已提交，等待生成。', elapsed_ms: Date.now() - start };
+      if (response.status === 202) {
+        return {
+          ok: true,
+          state: response.state,
+          remote: response.remote,
+          ...(response.keepAliveMs ? { keepAliveMs: response.keepAliveMs } : {}),
+          text: '已提交，等待生成。',
+          elapsed_ms: Date.now() - start,
+        };
+      }
       const { images = [], videos = [], error } = response.body;
       return {
         ok: response.status === 200, text: error ? '' : '已生成 ' + (images.length + videos.length) + ' 个媒体文件',
@@ -231,3 +281,5 @@ export default ({ provider }) => {
     },
   };
 };
+
+export { configFor };

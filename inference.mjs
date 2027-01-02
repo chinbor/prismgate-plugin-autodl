@@ -4,30 +4,22 @@ import { homedir } from 'node:os';
 import { win32 } from 'node:path';
 import { API, AutoDLError } from './autodl-api.mjs';
 
+export const COMFY_PORT = 6006;
+
 export function normalizeUrl(raw = API) {
   let url;
   try { url = new URL(raw || API); } catch { /* 统一报错，避免泄漏地址内凭据。 */ }
   if (!url || url.username || url.password || url.search || url.hash ||
       !(url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))))
     throw new AutoDLError('INVALID_URL', '请使用不含凭据、参数的 HTTPS 地址或本机回环地址。', 400);
-  if (url.hostname === new URL(API).hostname) {
-    if (url.origin !== API || !/^\/(?:v1\/?)?$/.test(url.pathname))
-      throw new AutoDLError('INVALID_URL', 'AutoDL 开发者接口请使用默认地址。', 400);
+  if (url.hostname === new URL(API).hostname || url.hostname === 'autodl.art') {
+    if (!/^https:\/\/(www\.)?autodl\.art$/i.test(url.origin) || !/^\/(?:v1\/?)?$/.test(url.pathname))
+      throw new AutoDLError('INVALID_URL', 'AutoDL 开发者接口请使用默认地址 https://www.autodl.art。', 400);
     return API;
   }
-  return url.href.replace(/\/+$/, '');
-}
-
-export function inputs(recipe, body) {
-  const value = body.prompt ?? body.input ?? body.messages?.at(-1)?.content;
-  if (typeof value !== 'string' || !value.trim()) throw new AutoDLError('EMPTY_PROMPT', '缺少提示词。', 400);
-  const prompt = value.trim();
-  if (recipe.category === 'image')
-    return { model: recipe.id, prompt, size: body.size || recipe.size, n: body.n ?? 1, response_format: body.response_format, image: body.image ?? body.image_url };
-  return {
-    model: recipe.id, prompt, duration: body.duration, aspect_ratio: body.aspect_ratio, size: body.size,
-    image: body.image || body.image_url, audio: body.audio || body.audio_url,
-  };
+  if (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
+    return url.href.replace(/\/+$/, '');
+  throw new AutoDLError('INVALID_URL', '本插件只接受 AutoDL.art 开发者 Token 账号，或 SSH 转发后的本机 ComfyUI 地址。', 400);
 }
 
 export function result(recipe, data) {
@@ -42,7 +34,6 @@ export function result(recipe, data) {
       url = item.b64_json.startsWith('data:') ? item.b64_json : 'data:' + mime + ';base64,' + item.b64_json;
     if (typeof url === 'string' && (/^https?:\/\//i.test(url) || url.startsWith('data:' + recipe.category + '/'))) urls.add(url);
   }
-  // 宿主 RPC 每帧限 64 MiB，媒体同时出现在 images/videos 和 data 两处。
   if ([...urls].reduce((total, url) => total + Buffer.byteLength(url), 0) > 30 * 1024 * 1024)
     throw new AutoDLError('MEDIA_SIZE', '媒体超过宿主传输上限，请降低分辨率、缩短时长或让服务返回 URL。');
   if (!urls.size) throw new AutoDLError('NO_MEDIA', '推理未返回媒体，请确认服务支持同步生成并检查模型日志。');
@@ -51,34 +42,7 @@ export function result(recipe, data) {
   } };
 }
 
-export async function httpInference(base, key, recipe, payload, signal) {
-  const url = normalizeUrl(base);
-  if (url === API) throw new AutoDLError('INVALID_URL', '推理服务不能指向开发者接口。', 400);
-  const endpoint = url.replace(/\/v1$/i, '') + '/v1/' + recipe.category + 's/generations';
-  const res = await fetch(endpoint, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(key && { Authorization: 'Bearer ' + key }) },
-    body: JSON.stringify(payload), signal, redirect: 'error',
-  });
-  if (!res.ok) {
-    const detail = [401, 403].includes(res.status) ? '请检查独立推理密钥。' : '请检查服务状态和接口路径。';
-    throw new AutoDLError('HTTP_ERROR', '推理服务 HTTP ' + res.status + '，' + detail, res.status);
-  }
-  return result(recipe, await res.json());
-}
-
-const OFFICIAL_HF = 'https://huggingface.co';
-const DEFAULT_HF_MIRROR = 'https://hf-mirror.com';
 const STDERR_LIMIT = 8 * 1024;
-
-export function normalizeHfMirror(value = DEFAULT_HF_MIRROR) {
-  if (value === '') return OFFICIAL_HF;
-  const hostname = typeof value === 'string' && /^https:\/\/([a-z0-9.-]+)\/?$/i.exec(value)?.[1];
-  const labels = hostname ? hostname.split('.') : [];
-  if (!hostname || hostname.length > 253 || labels.length < 2 || !/^[a-z]/i.test(labels.at(-1)) ||
-      labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))
-    throw new AutoDLError('CONFIG', 'Hugging Face 镜像必须是 HTTPS 域名，不能包含端口、路径、凭据或参数。', 400);
-  return 'https://' + hostname.toLowerCase();
-}
 
 export function stderrTail() {
   const buffer = Buffer.alloc(STDERR_LIMIT);
@@ -113,7 +77,6 @@ const diagnosticPatterns = [
 ];
 
 export function sshFailure(code, stderr, secrets = []) {
-  // 只输出识别得到的报错类型。路径、URL、命令、鉴权头和未知格式的凭据均不进入日志。
   for (const secret of secrets.filter(Boolean)) stderr = stderr.replaceAll(secret, '[已脱敏]');
   const lines = stderr
     .replace(/-----BEGIN [^-\r\n]+PRIVATE KEY-----[\s\S]*/gi, '')
@@ -136,7 +99,6 @@ export function sshFailure(code, stderr, secrets = []) {
 }
 
 export function sshEnvironment(source = process.env, platform = process.platform) {
-  // Windows 的 Node Worker 区分环境变量大小写，OpenSSH 则需要 Windows 系统目录。
   const windows = platform === 'win32';
   const allowed = ['PATH', 'HOME', 'USERPROFILE', 'SystemRoot', 'SSH_AUTH_SOCK', 'TEMP', 'TMP', 'PROGRAMDATA'];
   const entries = windows ? Object.fromEntries(Object.entries(source).map(([key, value]) => [key.toUpperCase(), value])) : source;
@@ -166,7 +128,7 @@ async function reservePort() {
   return port;
 }
 
-export async function withSshTunnel(row, config, signal, token, action) {
+export async function withSshTunnel(row, signal, token, action) {
   const { sshHost: host, sshPort: port, sshUser: user, sshPassword } = row;
   if (!/^[a-z0-9][a-z0-9.-]*\.(?:autodl\.com|autodl\.pro|seetacloud\.com)$/i.test(host) ||
       !/^[a-z_][a-z0-9_-]{0,31}$/i.test(user) || !Number.isInteger(port) || port < 1 || port > 65535)
@@ -174,7 +136,7 @@ export async function withSshTunnel(row, config, signal, token, action) {
   const local = await reservePort();
   signal.throwIfAborted();
   const env = sshEnvironment();
-  const password = sshPassword && config.keyOnly !== true;
+  const password = Boolean(sshPassword);
   if (password) Object.assign(env, {
     SSH_ASKPASS: process.execPath, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'prismgate',
     NODE_OPTIONS: '--import=' + new URL('./ssh-askpass.mjs', import.meta.url).href,
@@ -184,7 +146,7 @@ export async function withSshTunnel(row, config, signal, token, action) {
     : ['-o', 'BatchMode=yes', '-o', 'PreferredAuthentications=publickey'];
   const args = ['-F', 'none', '-T', '-N', '-v', '-o', 'StrictHostKeyChecking=accept-new',
     '-o', 'ConnectTimeout=12', '-o', 'ExitOnForwardFailure=yes', '-o', 'NumberOfPasswordPrompts=1',
-    ...auth, '-L', '127.0.0.1:' + local + ':127.0.0.1:8188', '-p', String(port), '--', user + '@' + host];
+    ...auth, '-L', '127.0.0.1:' + local + ':127.0.0.1:' + COMFY_PORT, '-p', String(port), '--', user + '@' + host];
   const child = spawn('ssh', args, { shell: false, windowsHide: true, env, signal, stdio: ['ignore', 'ignore', 'pipe'] });
   const stderr = stderrTail();
   const tunnel = new AbortController();
@@ -199,7 +161,6 @@ export async function withSshTunnel(row, config, signal, token, action) {
       child.stderr.on('data', chunk => {
         stderr.append(chunk);
         const lines = stderr.read();
-        // OpenSSH 的此日志出现在 bind 之前；等待转发 channel 创建成功。
         if (lines.includes('new port-listener [port listener]')) finish();
       });
       child.on('error', () => {
@@ -209,7 +170,7 @@ export async function withSshTunnel(row, config, signal, token, action) {
       });
       child.on('close', code => {
         if (tunnel.signal.aborted) return;
-        const { label, hint } = sshFailure(code, stderr.read(), [sshPassword, token, config.inferenceKey]);
+        const { label, hint } = sshFailure(code, stderr.read(), [sshPassword, token]);
         const detail = hint + '（' + label + '）';
         const error = new AutoDLError('SSH_CONNECT', detail);
         tunnel.abort(error);

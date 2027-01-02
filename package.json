@@ -1,12 +1,12 @@
 {
   "name": "@prismgate-community/prismgate-plugin-autodl",
-  "version": "2.5.0",
+  "version": "3.1.0",
   "license": "MIT",
   "type": "module",
   "main": "./index.mjs",
   "author": "chinbor",
   "repository": "https://github.com/chinbor/prismgate-plugin-autodl",
-  "description": "AutoDL 全自动云端 GPU 算力与多模态创作引擎",
+  "description": "AutoDL.art 模板化云算力与多模态创作插件（登录 0 费用、按模板按需初始化与真实模型能力发现）",
   "keywords": [
     "prismgate-plugin",
     "autodl",
@@ -26,19 +26,19 @@
     "icon.svg",
     "index.mjs",
     "autodl-api.mjs",
+    "templates.json",
+    "templates.mjs",
+    "provision.mjs",
     "recipes.json",
     "runner.mjs",
     "inference.mjs",
     "ssh-askpass.mjs",
     "guardian.mjs",
     "comfyui.mjs",
-    "comfy-workflows.mjs",
-    "workflows/01-minimax-h3-i2v.json",
-    "workflows/02-minimax-h3-ref2va-lipsync.json",
-    "workflows/03-qwen-image-edit-2511.json",
-    "workflows/04-wan22-i2v.json"
+    "comfy-workflows.mjs"
   ],
   "scripts": {
-    "test": "node --test"
+    "check": "node check.mjs --strict --security",
+    "test": "node check.mjs --strict --security && node --test test/plugin.test.mjs"
   }
 }

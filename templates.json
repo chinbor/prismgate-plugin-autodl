@@ -1,0 +1,55 @@
+[
+  {
+    "id": "short-drama-5090",
+    "label": "RTX 5090 短剧四合一（H3 / Qwen / Wan2.2）",
+    "description": "RTX 5090 32GB · MiniMax H3 图生视频/口型、Qwen-Image-Edit 2511、Wan2.2 I2V",
+    "default": true,
+    "machine": {
+      "gpuSpecUuid": "5090-p",
+      "preferredGpus": ["RTX 5090"],
+      "minVramGb": 32,
+      "instanceNamePrefix": "prismgate-5090"
+    },
+    "image": {
+      "applicationUuid": "",
+      "applicationVersion": "latest",
+      "privateImageUuid": "image-a8830fafba",
+      "privateImageName": "short-drama-5090-v2",
+      "fallbackApplicationUuid": "spcwDDc6XW",
+      "fallbackApplicationVersion": "latest"
+    },
+    "provision": {
+      "scriptId": "short-drama-5090-v1",
+      "skipWhenOwnedApplication": true,
+      "comfyPort": 6006,
+      "markerPath": "/root/.prismgate-template-short-drama-5090-v1",
+      "startCommand": "bash /root/zealman-app/scripts/improved-autostart.sh"
+    },
+    "models": [
+      "minimax-h3",
+      "minimax-h3-ref2va",
+      "qwen-image-edit",
+      "wan2.2-i2v"
+    ],
+    "modelRequirements": {
+      "minimax-h3": ["MiniMaxH3ImageToVideo", "H3SigmaRefiner", "SaveVideo"],
+      "minimax-h3-ref2va": [
+        "DenoMiniMaxH3ReferenceToVideo",
+        "ZealmanH3LoadImageToRefImages",
+        "VHS_LoadAudioUpload",
+        "VHS_VideoCombine"
+      ],
+      "qwen-image-edit": [
+        "TextEncodeQwenImageEditPlus",
+        "LayerUtility: ImageScaleByAspectRatio V2",
+        "SaveImage"
+      ],
+      "wan2.2-i2v": [
+        "WanVideoModelLoader",
+        "WanVideoSampler",
+        "WanVideoDecode",
+        "VHS_VideoCombine"
+      ]
+    }
+  }
+]

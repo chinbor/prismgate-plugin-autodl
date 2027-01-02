@@ -1,59 +1,54 @@
 import { fork } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  API, AutoDLError, allProInstances, getWalletBalance, createProInstance, powerOnProInstance,
-  powerOffProInstance, snapshot, createDeployment, deploymentContainers, stopDeployment,
+  AutoDLError, allProInstances, getWalletBalance, createProInstance, powerOnProInstance,
+  powerOffProInstance, snapshot, instanceStatus, listPrivateImages, findInstanceByIdOrShort,
 } from './autodl-api.mjs';
-import { normalizeUrl, normalizeHfMirror, inputs, httpInference, withSshTunnel } from './inference.mjs';
+import { withSshTunnel } from './inference.mjs';
 import { prepareInputs } from './comfy-workflows.mjs';
-import { comfyMedia, probeComfy, submitComfy, readComfy, waitComfy } from './comfyui.mjs';
+import { comfyMedia, probeComfy, readObjectInfo, submitComfy, readComfy, waitComfy } from './comfyui.mjs';
+import {
+  requireTemplate, templateForAccount, resolveImagePlan, matchesTemplateInstance,
+  rankTemplateInstance, evaluateObjectInfo,
+} from './templates.mjs';
+import { runSshProvision } from './provision.mjs';
 
 const accounts = new Map();
 const keyFor = account => createHash('sha256').update(account.apiKey.trim()).digest('hex');
 const wait = (signal, ms = 2500) => delay(ms, undefined, { signal });
 const invalid = message => new AutoDLError('CONFIG', message, 400);
+const MAX_KEEP_ALIVE_MS = 15 * 60_000;
 
-const bindingOf = config => (typeof config?.instanceUuid === 'string' ? config.instanceUuid.trim() : '');
-const boundMissing = binding => new AutoDLError('BOUND_INSTANCE_NOT_FOUND',
-  '绑定的 Pro 实例（' + binding + '）已不存在或已释放，请编辑账号清空或更换实例 ID', 409);
+export const bindKey = accountId => 'instance-' + accountId;
+export const discoveryKey = accountId => 'discovery-' + accountId;
 
-export function matches(row, recipe, config = {}) {
-  const binding = bindingOf(config);
-  if (binding && row.uuid !== binding) return false;
-  if (binding) return Number.isFinite(row.gpuNum) && row.gpuNum >= 1;
-  if (row.ramGb && row.ramGb < recipe.minRamGb) return false;
-  if (!Number.isFinite(row.gpuNum) || row.gpuNum < 1 || (row.vramGb && row.vramGb < recipe.minVramGb)) return false;
-  const gpu = row.gpuName.toUpperCase().replace(/NVIDIA|GEFORCE|RTX|TESLA|[\s_-]/g, '');
-  return recipe.preferredGpus.some(name => gpu.startsWith(name.replace(/RTX |\s/g, '')));
+/** 离线测试可替换连接层、初始化脚本执行器与重置内存状态，生产路径始终走 SSH。 */
+export const runtime = {
+  connect: null,
+  provision: null,
+  probeDelayMs: 2500,
+  reset() {
+    for (const state of accounts.values()) {
+      clearTimeout(state.lease?.timer);
+      clearTimeout(state.pending?.timer);
+    }
+    accounts.clear();
+  },
+};
+
+export function keepAliveMsFor(recipe) {
+  const baseSec = Number.isFinite(recipe?.timeoutSeconds) ? recipe.timeoutSeconds + 120 : 720;
+  return Math.min(Math.max(baseSec, 300) * 1000, MAX_KEEP_ALIVE_MS);
 }
 
-function validate(config) {
-  const idle = config.idleAutoStopSec ?? 300;
+export function configFor(ctx = {}) {
+  const standard = ctx.config?.get?.() ?? {};
+  const idle = standard.idleAutoStopSec ?? 300;
+  const minimum = standard.minBalance ?? 1;
   if (!Number.isInteger(idle) || idle < 0 || idle > 86400) throw invalid('空闲关机时间必须为 0 至 86400 秒的整数。');
-  const minimum = config.minBalance ?? 1;
   if (!Number.isFinite(minimum) || minimum < 0) throw invalid('余额水位必须是非负金额。');
-  if (config.transport && !['ssh', 'http'].includes(config.transport)) throw invalid('推理协议应为 ssh 或 http。');
-  const mode = config.executionMode ?? 'auto';
-  if (!['reuse-only', 'auto', 'http-direct'].includes(mode)) throw invalid('执行模式无效。');
-  return { idle, minimum, mode };
-}
-
-function createParams(config, recipe) {
-  const image = config.imageUuid || recipe.defaultImageUuid;
-  const gpuSpecUuid = (typeof config.gpuSpecUuid === 'string' && config.gpuSpecUuid.trim()) || '5090-p';
-  if (bindingOf(config) || config.autoCreate === false)
-    throw new AutoDLError('NO_INSTANCE', '没有匹配的 Pro 实例。请准备实例，或在插件设置中启用自动新建并填写镜像和 GPU 规格。', 409);
-  if (!image) throw invalid('创建前请填写 imageUuid。');
-  const amount = config.reqGpuAmount ?? 1;
-  if (!Number.isInteger(amount) || amount < 1 || amount > 4) throw invalid('GPU 数量应为 1 至 4。');
-  return {
-    image_uuid: image, gpu_spec_uuid: gpuSpecUuid, req_gpu_amount: amount,
-    data_center_list: config.dataCenterList, cuda_v_from: config.cudaVFrom ?? 118,
-    expand_system_disk_by_gb: config.expandSystemDiskByGb ?? 0,
-    instance_name: config.instanceName || 'pg-' + recipe.id + '-' + randomUUID().slice(0, 12),
-    start_command: config.startCommand,
-  };
+  return { idleAutoStopSec: idle, minBalance: minimum };
 }
 
 async function checkWallet(token, minimum, signal) {
@@ -62,21 +57,31 @@ async function checkWallet(token, minimum, signal) {
     throw new AutoDLError('LOW_BALANCE', '余额 ¥' + assets + ' 低于安全水位 ¥' + minimum.toFixed(2) + '，请充值后重试。', 402);
 }
 
-// 所有租约操作（包括定时关机）进入同一队列。失败不能使后续任务永久阻塞。
 function enqueue(state, task) {
-  const run = state.tail.then(task);
-  state.tail = run.catch(() => {});
+  const runTask = state.tail.then(task);
+  state.tail = runTask.catch(() => {});
   const tail = state.tail;
   tail.then(() => {
     if (state.tail === tail && !state.lease && !state.pending) accounts.delete(state.key);
   });
-  return run;
+  return runTask;
 }
 
 function persist(state) {
   const { lease, store, key } = state;
-  store?.save?.('lease-' + key, lease ? {
-    uuid: lease.uuid, enterprise: lease.enterprise, startedAt: lease.startedAt,
+  store?.save?.('lease-' + key, lease ? { uuid: lease.uuid, startedAt: lease.startedAt } : null);
+}
+
+function persistJob(state) {
+  const job = state.pending;
+  state.store?.save?.('job-' + state.accountId, job ? {
+    remote: job.remote,
+    id: job.id,
+    recipe: job.recipe,
+    accountId: job.accountId,
+    instanceUuid: job.instanceUuid,
+    idle: job.idle,
+    ...(job.runId ? { runId: job.runId } : {}),
   } : null);
 }
 
@@ -104,21 +109,21 @@ function guard(state) {
     const child = lease.child;
     const fail = () => {
       clearTimeout(timer);
-      child.off('message', ready);
+      child.off('message', readyHandler);
       reject(new AutoDLError('GUARD', '无法启动断线保护，正在停止实例。'));
     };
-    const ready = () => { clearTimeout(timer); resolve(); };
+    const readyHandler = () => { clearTimeout(timer); resolve(); };
     const timer = setTimeout(fail, 5000);
-    child.once('message', ready);
-    child.send({ token: state.token, uuid: lease.uuid, enterprise: lease.enterprise, startedAt: lease.startedAt },
+    child.once('message', readyHandler);
+    child.send({ token: state.token, uuid: lease.uuid, startedAt: lease.startedAt },
       error => { if (error) fail(); });
   });
 }
 
-async function own(state, uuid, enterprise = false) {
-  state.lease = { uuid, enterprise };
+async function own(state, uuid, startedAt) {
+  state.lease = startedAt ? { uuid, startedAt } : { uuid };
   persist(state);
-  await guard(state);
+  if (typeof runtime.connect !== 'function') await guard(state);
 }
 
 function schedule(state, seconds) {
@@ -150,16 +155,13 @@ async function release(state) {
   if (!lease) return;
   clearTimeout(lease.timer);
   try {
-    if (lease.enterprise) await stopDeployment(token, lease.uuid);
-    else {
-      if (lease.startedAt) {
-        const row = (await allProInstances(token)).find(item => item.uuid === lease.uuid);
-        if (!row) throw Error('无法确认租约');
-        if (changedBoot(lease, row)) return forget(state);
-        if (!row.startedAt) throw Error('无法确认启动时间');
-      }
-      await powerOffProInstance(token, lease.uuid);
+    if (lease.startedAt) {
+      const row = (await allProInstances(token)).find(item => item.uuid === lease.uuid);
+      if (!row) throw Error('无法确认租约');
+      if (changedBoot(lease, row)) return forget(state);
+      if (!row.startedAt) throw Error('无法确认启动时间');
     }
+    await powerOffProInstance(token, lease.uuid);
   } catch {
     schedule(state, 30);
     throw new AutoDLError('STOP_FAILED', 'AutoDL 关机未确认，可能仍在计费。请立即在控制台检查，插件将在 30 秒后重试。');
@@ -171,141 +173,313 @@ async function recover(state, signal) {
   if (state.recovered) return;
   const saved = state.store?.read?.('lease-' + state.key);
   if (saved?.uuid) {
-    // 只有平台启动时间一致才认领重启前的 Pro 实例，避免误关用户手动重开的机器。
-    if (saved.enterprise) state.lease = saved;
-    else {
-      const row = (await allProInstances(state.token, signal)).find(r => r.uuid === saved.uuid);
-      if (!row || changedBoot(saved, row)) persist(state);
-      else if (saved.startedAt && row.startedAt === saved.startedAt) state.lease = saved;
-      else throw new AutoDLError('CHECK_LEASE', '上次租约缺少可验证的开机时间，请在控制台检查并关闭遗留实例。', 409);
-    }
+    const row = (await allProInstances(state.token, signal)).find(r => r.uuid === saved.uuid);
+    if (!row || changedBoot(saved, row)) persist(state);
+    else if (saved.startedAt && row.startedAt === saved.startedAt) state.lease = saved;
+    else throw new AutoDLError('CHECK_LEASE', '上次租约缺少可验证的开机时间，请在控制台检查并关闭遗留实例。', 409);
   }
+  const job = state.store?.read?.('job-' + state.accountId);
+  if (job?.remote && !state.pending) state.pending = job;
   state.recovered = true;
-  if (state.lease) await release(state);
+  if (state.lease && !state.pending) await release(state);
 }
 
 async function ready(state, signal) {
   const { token, lease } = state;
   while (true) {
-    const row = lease.enterprise
-      ? (await deploymentContainers(token, lease.uuid, signal)).find(r => r.status === 'running')
-      : (await allProInstances(token, signal)).find(r => r.uuid === lease.uuid);
+    const row = (await allProInstances(token, signal)).find(r => r.uuid === lease.uuid);
     if (row?.status === 'running') {
       if (row.startedAt && row.startedAt !== lease.startedAt) {
         lease.startedAt = row.startedAt;
         persist(state);
-        await guard(state);
+        if (typeof runtime.connect !== 'function') await guard(state);
       }
       return row;
     }
     if (['failed', 'error', 'released', 'stopped'].includes(row?.status))
       throw new AutoDLError('BOOT_FAILED', 'AutoDL 实例启动失败。');
-    await wait(signal);
+    await wait(signal, runtime.probeDelayMs);
   }
 }
 
-function resolveInstanceBinding(rows, config) {
-  const binding = bindingOf(config);
-  if (!binding) return { ...config, instanceUuid: '' };
-  if (rows.some(row => row.uuid === binding)) return { ...config, instanceUuid: binding };
-  if (binding.length !== 8) throw boundMissing(binding);
-  const candidates = rows.filter(row => row.uuid.startsWith(binding));
-  if (candidates.length > 1) throw invalid('实例短 UUID 匹配到多台机器，请填写完整 UUID。');
-  if (candidates.length === 1) return { ...config, instanceUuid: candidates[0].uuid };
-  throw boundMissing(binding);
-}
-
-async function acquire(state, recipe, config, minimum, signal) {
-  const { token } = state;
-  if (config.executionMode === 'reuse-only') {
-    const rows = await allProInstances(token, signal);
-    const binding = resolveInstanceBinding(rows, config);
-    const hot = rows.find(row => row.status === 'running' && matches(row, recipe, binding));
-    if (!hot) throw new AutoDLError('NO_RUNNING_INSTANCE',
-      '当前为「仅复用开机实例」模式，未发现运行中的匹配 GPU 实例（未触发开机计费）', 409);
-    if (state.lease && (state.lease.enterprise || state.lease.uuid !== hot.uuid ||
-        changedBoot(state.lease, hot))) await release(state);
-    return hot;
+/**
+ * 登录阶段只读校验（严格 0 费用：绝不建机、绝不开机、绝不关机）。
+ * - 校验所选模板有效；
+ * - 校验 Token 可正常查余额与实例列表；
+ * - 显式填写了 meta.instanceUuid 时确认该实例存在并绑定；
+ * - 留空时若名下已有匹配该模板的实例则记录复用线索，否则标记为 pending-lazy 待首次生成时按模板初始化。
+ */
+export async function inspectAccountBinding(account, ctx = {}, signal) {
+  const template = requireTemplate(account?.meta?.templateId);
+  const token = account?.apiKey?.trim();
+  const [wallet, rows] = await Promise.all([
+    getWalletBalance(token, signal),
+    allProInstances(token, signal),
+  ]);
+  const explicitId = typeof account?.meta?.instanceUuid === 'string' ? account.meta.instanceUuid.trim() : '';
+  const prevBinding = ctx.store?.read?.(bindKey(account.id));
+  const prevDiscovery = ctx.store?.read?.(discoveryKey(account.id));
+  if (prevDiscovery && prevDiscovery.templateId !== template.id) {
+    ctx.store?.save?.(discoveryKey(account.id), null);
   }
-  if (config.deployment?.enabled === true) {
-    if (state.lease && (!state.lease.enterprise || state.lease.recipe !== recipe.id)) await release(state);
-    if (!state.lease) {
-      await checkWallet(token, minimum, signal);
-      signal.throwIfAborted();
-      await own(state, await createDeployment(token, config.deployment), true);
-      state.lease.recipe = recipe.id;
+
+  if (explicitId) {
+    const matched = findInstanceByIdOrShort(rows, explicitId);
+    if (!matched) {
+      throw new AutoDLError(
+        'BOUND_INSTANCE_NOT_FOUND',
+        '绑定实例 "' + explicitId + '" 不存在于当前账号，请核对实例 ID 或留空改由模板自动准备。',
+        404,
+      );
     }
-    return ready(state, signal);
+    const record = {
+      uuid: matched.uuid,
+      templateId: template.id,
+      explicit: true,
+      gpuSpecUuid: matched.gpuSpecUuid || template.machine.gpuSpecUuid,
+      applicationUuid: matched.applicationUuid || '',
+      privateImageUuid: matched.imageUuid || '',
+      mode: 'explicit-bound',
+      provisionedScriptId: prevBinding?.uuid === matched.uuid ? prevBinding.provisionedScriptId || '' : '',
+    };
+    ctx.store?.save?.(bindKey(account.id), record);
+    return { wallet, binding: record, status: matched.status };
   }
-  if (state.lease?.enterprise) await release(state);
-  const rows = await allProInstances(token, signal);
-  config = resolveInstanceBinding(rows, config);
-  if (state.lease) {
-    const previous = rows.find(r => r.uuid === state.lease.uuid);
-    if (previous && changedBoot(state.lease, previous)) forget(state);
-    else if (previous?.status === 'running' && matches(previous, recipe, config)) return previous;
-    else await release(state);
+
+  const candidates = rows.filter(row => matchesTemplateInstance(row, template));
+  if (candidates.length) {
+    const boundUuid = prevBinding?.templateId === template.id ? prevBinding.uuid : '';
+    const best = candidates.sort((a, b) => rankTemplateInstance(b, template, boundUuid) - rankTemplateInstance(a, template, boundUuid))[0];
+    const record = {
+      uuid: best.uuid,
+      templateId: template.id,
+      explicit: false,
+      gpuSpecUuid: best.gpuSpecUuid || template.machine.gpuSpecUuid,
+      applicationUuid: best.applicationUuid || '',
+      privateImageUuid: best.imageUuid || '',
+      mode: 'existing-reused',
+      provisionedScriptId: prevBinding?.uuid === best.uuid ? prevBinding.provisionedScriptId || '' : '',
+    };
+    ctx.store?.save?.(bindKey(account.id), record);
+    return { wallet, binding: record, status: best.status };
   }
-  const bound = Boolean(bindingOf(config));
-  const candidates = rows.filter(r => matches(r, recipe, config));
-  if (bound && !candidates.length) throw boundMissing(bindingOf(config));
-  const hot = candidates.find(r => r.status === 'running');
-  if (hot) return hot;
-  const cold = candidates.find(r => r.status === 'shutdown');
-  // 写操作有独立 15s 截止时间。取消任务也要等到取得资源 ID 后再执行回滚。
-  if (cold) {
-    await checkWallet(token, minimum, signal);
-    signal.throwIfAborted();
-    await powerOnProInstance(token, cold.uuid);
-    await own(state, cold.uuid);
-  } else {
-    if (candidates.length) throw new AutoDLError('BUSY', '匹配实例正在切换状态，已阻止重复创建。', 409);
-    if (bound) throw boundMissing(bindingOf(config));
-    const params = createParams(config, recipe);
-    await checkWallet(token, minimum, signal);
-    signal.throwIfAborted();
+
+  const lazy = {
+    uuid: '',
+    templateId: template.id,
+    explicit: false,
+    gpuSpecUuid: template.machine.gpuSpecUuid,
+    applicationUuid: '',
+    privateImageUuid: '',
+    mode: 'pending-lazy',
+    provisionedScriptId: '',
+  };
+  ctx.store?.save?.(bindKey(account.id), lazy);
+  return { wallet, binding: lazy, status: 'pending-lazy' };
+}
+
+async function createWithPlan(token, template, accountId, plan, signal) {
+  const gpuSpecUuid = template.machine.gpuSpecUuid;
+  const instanceName = (template.machine.instanceNamePrefix || 'prismgate') + '-' + accountId;
+
+  if (plan.mode === 'owned-app' || plan.mode === 'fallback-app') {
+    const uuid = await createProInstance(token, {
+      gpu_spec_uuid: gpuSpecUuid,
+      application_uuid: plan.applicationUuid,
+      application_version: plan.applicationVersion || 'latest',
+      instance_name: instanceName,
+    }, signal);
+    return {
+      uuid,
+      mode: plan.mode,
+      applicationUuid: plan.applicationUuid,
+      privateImageUuid: '',
+      requiresBootstrap: plan.requiresBootstrap,
+    };
+  }
+
+  if (plan.mode === 'private-image') {
     try {
-      await own(state, await createProInstance(token, params));
+      const uuid = await createProInstance(token, {
+        gpu_spec_uuid: gpuSpecUuid,
+        image_uuid: plan.imageUuid,
+        instance_name: instanceName,
+      }, signal);
+      return {
+        uuid,
+        mode: 'private-image',
+        applicationUuid: '',
+        privateImageUuid: plan.imageUuid,
+        requiresBootstrap: false,
+      };
     } catch (err) {
-      if (!state.lease && !config.instanceName && ['AUTODL_NETWORK', 'AUTODL_MISSING_ID'].includes(err.code)) {
-        const found = (await allProInstances(token)).filter(r => r.name === params.instance_name);
-        if (found.length === 1) await own(state, found[0].uuid);
+      if (err instanceof AutoDLError && err.code === 'AUTODL_API_ERROR' && plan.fallback) {
+        return createWithPlan(token, template, accountId, plan.fallback, signal);
       }
       throw err;
     }
   }
-  return ready(state, signal);
+
+  throw new AutoDLError('IMAGE_UNSET', '模板镜像方案无效。', 503);
 }
 
-async function managedEndpoint(state, row, config, signal) {
-  const needsSnapshot = config.transport === 'http' ? !row.customServiceUrl && !row.serviceDomain
-    : config.transport === 'ssh' ? !row.sshHost : !row.sshHost && !row.customServiceUrl;
-  if (needsSnapshot && !state.lease?.enterprise) row = await snapshot(state.token, row, signal);
-  const useHttp = config.transport === 'http' || (config.transport !== 'ssh' && row.customServiceUrl);
-  if (!useHttp) return { row };
-  const url = row.customServiceUrl || (row.serviceDomain && 'https://' + row.serviceDomain);
-  if (!url) throw invalid('实例未提供 HTTP 推理地址。');
-  if (config.inferenceKey?.trim() === state.token) throw invalid('推理密钥不能与开发者 Token 相同。');
-  return { url, key: config.inferenceKey };
+async function acquire(state, account, template, ctx, minimum, signal) {
+  const token = state.token;
+  const explicitId = typeof account?.meta?.instanceUuid === 'string' ? account.meta.instanceUuid.trim() : '';
+  const prevBinding = ctx.store?.read?.(bindKey(account.id));
+  const rows = await allProInstances(token, signal);
+
+  let row = null;
+  let mode = '';
+  let requiresBootstrap = false;
+  let created = false;
+
+  if (explicitId) {
+    row = findInstanceByIdOrShort(rows, explicitId);
+    if (!row) {
+      throw new AutoDLError(
+        'BOUND_INSTANCE_NOT_FOUND',
+        '账号绑定的实例 "' + explicitId + '" 已不存在或已释放，请编辑账号更新或清空实例 ID。',
+        404,
+      );
+    }
+    mode = 'explicit-bound';
+    requiresBootstrap = false;
+  } else {
+    const candidates = rows.filter(item => matchesTemplateInstance(item, template));
+    if (candidates.length) {
+      const boundUuid = prevBinding?.templateId === template.id ? prevBinding.uuid : '';
+      row = candidates.sort((a, b) => rankTemplateInstance(b, template, boundUuid) - rankTemplateInstance(a, template, boundUuid))[0];
+      mode = 'existing-reused';
+      requiresBootstrap = false;
+    }
+  }
+
+  if (!row) {
+    const needsPrivateCheck = !template?.image?.applicationUuid?.trim() && Boolean(template?.image?.privateImageUuid?.trim());
+    const privateImages = needsPrivateCheck ? await listPrivateImages(token, signal).catch(() => []) : [];
+    const plan = resolveImagePlan(template, privateImages);
+    await checkWallet(token, minimum, signal);
+    signal.throwIfAborted();
+    const createdInfo = await createWithPlan(token, template, account.id, plan, signal);
+    created = true;
+    mode = createdInfo.mode;
+    requiresBootstrap = createdInfo.requiresBootstrap;
+    const bindingRecord = {
+      uuid: createdInfo.uuid,
+      templateId: template.id,
+      explicit: false,
+      gpuSpecUuid: template.machine.gpuSpecUuid,
+      applicationUuid: createdInfo.applicationUuid,
+      privateImageUuid: createdInfo.privateImageUuid,
+      mode,
+      provisionedScriptId: '',
+    };
+    ctx.store?.save?.(bindKey(account.id), bindingRecord);
+    if (state.lease && state.lease.uuid !== createdInfo.uuid) await release(state);
+    await own(state, createdInfo.uuid);
+    row = await ready(state, signal);
+    return { row, binding: bindingRecord, requiresBootstrap, created };
+  }
+
+  const bindingRecord = {
+    uuid: row.uuid,
+    templateId: template.id,
+    explicit: Boolean(explicitId),
+    gpuSpecUuid: row.gpuSpecUuid || template.machine.gpuSpecUuid,
+    applicationUuid: row.applicationUuid || '',
+    privateImageUuid: row.imageUuid || '',
+    mode,
+    provisionedScriptId: prevBinding?.uuid === row.uuid ? prevBinding.provisionedScriptId || '' : '',
+  };
+  ctx.store?.save?.(bindKey(account.id), bindingRecord);
+
+  if (state.lease && (state.lease.uuid !== row.uuid || changedBoot(state.lease, row))) await release(state);
+  if (row.status === 'running') {
+    if (state.lease && state.lease.uuid === row.uuid && row.startedAt && !state.lease.startedAt) {
+      state.lease.startedAt = row.startedAt;
+      persist(state);
+      if (typeof runtime.connect !== 'function') await guard(state);
+    }
+    return { row, binding: bindingRecord, requiresBootstrap, created };
+  }
+  if (row.status !== 'shutdown')
+    throw new AutoDLError('BUSY', '匹配实例正在切换状态，已阻止重复开机。', 409);
+
+  await checkWallet(token, minimum, signal);
+  signal.throwIfAborted();
+  await powerOnProInstance(token, row.uuid, signal);
+  await own(state, row.uuid);
+  row = await ready(state, signal);
+  return { row, binding: bindingRecord, requiresBootstrap, created };
 }
 
-function connect(endpoint, state, config, signal, action) {
-  return endpoint.row
-    ? withSshTunnel(endpoint.row, config, signal, state.token, action)
-    : action(endpoint, signal);
+async function managedRow(state, row, signal) {
+  if (!row.sshHost || !row.sshPassword) row = await snapshot(state.token, row, signal);
+  if (state.lease && state.lease.uuid === row.uuid && row.startedAt && !state.lease.startedAt) {
+    state.lease.startedAt = row.startedAt;
+    persist(state);
+    if (typeof runtime.connect !== 'function') await guard(state);
+  }
+  if (!row.sshHost) throw invalid('实例未提供 SSH 连接信息。');
+  return row;
 }
 
-async function probe(remote, signal) {
+function connect(row, state, signal, action) {
+  if (typeof runtime.connect === 'function') return runtime.connect(row, signal, action);
+  return withSshTunnel(row, signal, state.token, action);
+}
+
+function provision(row, template, state, signal) {
+  if (typeof runtime.provision === 'function') return runtime.provision(row, template, signal);
+  return runSshProvision(row, template, signal, state.token);
+}
+
+async function probe(remote, signal, maxRetries = 12) {
   for (let retry = 0; ; retry++) {
     try { return await probeComfy(remote, signal); }
     catch (err) {
-      if (err.code !== 'AUTODL_COMFY_NETWORK' || retry >= 3) throw err;
-      await wait(signal);
+      if (err.code !== 'AUTODL_COMFY_NETWORK' || retry >= maxRetries) throw err;
+      await wait(signal, runtime.probeDelayMs);
     }
   }
 }
 
+async function ensureModelDiscovery(remote, account, instanceUuid, template, recipe, ctx, signal) {
+  const cached = ctx.store?.read?.(discoveryKey(account.id));
+  const hit = cached &&
+    cached.instanceUuid === instanceUuid &&
+    cached.templateId === template.id &&
+    Array.isArray(cached.verifiedModels) &&
+    cached.verifiedModels.includes(recipe.id);
+  if (hit) return cached;
+
+  const objectInfo = await readObjectInfo(remote, signal);
+  const evaluated = {
+    ...evaluateObjectInfo(template, objectInfo),
+    instanceUuid,
+  };
+  ctx.store?.save?.(discoveryKey(account.id), evaluated);
+  if (!evaluated.verifiedModels.includes(recipe.id)) {
+    const missing = evaluated.missingByModel?.[recipe.id] || [];
+    const detail = missing.length ? '缺少必需节点：' + missing.join(', ') : '模板模型能力探测未通过';
+    throw new AutoDLError(
+      'MISSING_NODES',
+      '实例 ' + instanceUuid + ' 当前不满足模型 ' + recipe.id + ' 的运行要求（' + detail + '）。',
+      502,
+    );
+  }
+  return evaluated;
+}
+
 const processing = remote => ({ status: 202, remote, state: 'processing', body: { status: 'processing' } });
+const accepted = (remote, recipe) => ({
+  status: 202,
+  remote,
+  state: 'processing',
+  keepAliveMs: keepAliveMsFor(recipe),
+  body: { status: 'processing' },
+});
 
 async function idleLease(state, idle) {
   if (!state.lease) return;
@@ -316,34 +490,68 @@ async function idleLease(state, idle) {
 function clearPending(state) {
   clearTimeout(state.pending?.timer);
   state.pending = null;
+  persistJob(state);
 }
 
 function keepPending(state, job, seconds) {
   state.pending = job;
+  persistJob(state);
   job.timer = setTimeout(() => {
     enqueue(state, async () => {
       if (state.pending !== job) return;
       clearPending(state);
-      // 有期限的租约避免调用方不再轮询时让插件启动的实例一直计费。
       await idleLease(state, job.idle);
     }).catch(() => console.warn('AutoDL 异步任务超时后关机失败，请核对控制台。'));
   }, seconds * 1000);
   job.timer.unref();
 }
 
+function unknownError(code, message, status = 404) {
+  const err = new AutoDLError(code, message, status);
+  err.state = 'unknown';
+  err.retryable = false;
+  return err;
+}
+
+async function resolvePollRow(state, job, signal) {
+  if (job.row) return job.row;
+  let live;
+  try {
+    live = await snapshot(state.token, { uuid: job.instanceUuid }, signal);
+  } catch (err) {
+    const listed = await allProInstances(state.token, signal).catch(() => null);
+    live = listed?.find(item => item.uuid === job.instanceUuid);
+    if (!live) throw err;
+  }
+  if (['shutdown', 'released', 'failed', 'error', 'stopped'].includes(live.status)) {
+    throw unknownError(
+      'TASK_INSTANCE_STOPPED',
+      '原实例已关机或不可达，无法确认任务结果，请在控制台核对输出，禁止自动重提。',
+      409,
+    );
+  }
+  if (typeof runtime.connect !== 'function' && !live.sshHost) {
+    live = await snapshot(state.token, live, signal);
+    if (!live.sshHost) throw new AutoDLError('SSH_CONNECT', '重启后暂未拿到实例 SSH 信息，请稍后重试轮询。');
+  }
+  job.row = live;
+  return live;
+}
+
 async function poll(state, account, recipe, remote, signal) {
   const job = state.pending;
   if (!job || job.remote !== remote || job.recipe !== recipe.id || job.accountId !== account.id)
-    throw new AutoDLError('TASK_UNKNOWN', '未找到该账号的在途任务，禁止重新提交。', 404);
+    throw unknownError('TASK_UNKNOWN', '未找到该账号的在途任务，禁止重新提交。', 404);
   let output;
   try {
-    output = await connect(job.endpoint, state, job.config, signal,
-      (endpoint, active) => readComfy(endpoint, recipe, job.id, active));
+    const row = await resolvePollRow(state, job, signal);
+    output = await connect(row, state, signal, (endpoint, active) => readComfy(endpoint, recipe, job.id, active));
   } catch (err) {
-    if (signal.aborted || ['AUTODL_COMFY_NETWORK', 'AUTODL_SSH_CONNECT'].includes(err.code) ||
+    if (signal.aborted || ['AUTODL_COMFY_NETWORK', 'AUTODL_SSH_CONNECT', 'AUTODL_NETWORK'].includes(err.code) ||
         (err.code === 'AUTODL_COMFY_HTTP' && err.status === 503)) return processing(remote);
     clearPending(state);
     await idleLease(state, job.idle);
+    err.retryable = false;
     throw err;
   }
   if (!output) return processing(remote);
@@ -353,33 +561,51 @@ async function poll(state, account, recipe, remote, signal) {
   return output;
 }
 
-export function run(account, recipe, body, config = {}, ctx = {}, req = {}) {
+function stateFor(account, ctx = {}) {
   const key = keyFor(account);
   const current = accounts.get(key);
+  if (current) {
+    current.store = ctx.store || current.store;
+    current.accountId = account.id;
+    return current;
+  }
+  const state = {
+    key, token: account.apiKey.trim(), accountId: account.id, store: ctx.store,
+    tail: Promise.resolve(), abort: new AbortController(),
+  };
+  accounts.set(key, state);
+  return state;
+}
+
+export function run(account, recipe, body, config = {}, ctx = {}, req = {}) {
+  const state = stateFor(account, ctx);
   if (req.task) {
-    if (!current || typeof req.remote !== 'string')
-      throw new AutoDLError('TASK_UNKNOWN', '未找到该账号的在途任务，禁止重新提交。', 404);
-    const signal = AbortSignal.any([AbortSignal.timeout(45000), current.abort.signal, ...(ctx.signal ? [ctx.signal] : [])]);
-    return enqueue(current, () => poll(current, account, recipe, req.remote, signal));
+    if (typeof req.remote !== 'string' || !req.remote.trim() || req.remote === '.' || req.remote === '..')
+      throw unknownError('TASK_UNKNOWN', '未找到该账号的在途任务，禁止重新提交。', 404);
+    const signal = AbortSignal.any([AbortSignal.timeout(45000), state.abort.signal, ...(ctx.signal ? [ctx.signal] : [])]);
+    return enqueue(state, async () => {
+      await recover(state, signal);
+      return poll(state, account, recipe, req.remote, signal);
+    });
+  }
+
+  const template = templateForAccount(account);
+  if (!Array.isArray(template.models) || !template.models.includes(recipe.id)) {
+    throw new AutoDLError(
+      'MODEL_NOT_IN_TEMPLATE',
+      '当前账号所选模板「' + template.label + '」不包含模型 ' + recipe.id + '。',
+      400,
+    );
   }
 
   const payload = prepareInputs(recipe, body);
-  const base = normalizeUrl(account.baseUrl);
-  const { idle, minimum, mode } = validate(config);
-  if (mode === 'http-direct' && base === API) throw invalid('仅直连 HTTP 模式需要在 API 账号中填写独立推理服务地址。');
-  if (mode === 'reuse-only' && base !== API) throw invalid('仅复用开机实例模式需要使用默认 AutoDL API 地址。');
-  if (base === API && config.transport !== 'http') normalizeHfMirror(config.hfMirror);
-  const media = recipe.async || (base === API && config.transport === 'ssh') ? comfyMedia(payload) : undefined;
-  const quantization = config.quantization ?? 'INT8';
-  if (recipe.quantization && !recipe.quantization.includes(quantization))
-    throw invalid('MiniMax H3 仅支持 INT8、GGUF 或 FP8。');
-
-  const state = current || { key, token: account.apiKey.trim(), store: ctx.store, tail: Promise.resolve(), abort: new AbortController() };
-  accounts.set(key, state);
+  const { idleAutoStopSec: idle, minBalance: minimum } = config.idleAutoStopSec != null ? config : configFor(ctx);
+  const media = comfyMedia(payload);
   const deadline = AbortSignal.timeout(Math.min(recipe.timeoutSeconds, 155) * 1000);
   const signal = AbortSignal.any([deadline, state.abort.signal, ...(ctx.signal ? [ctx.signal] : [])]);
   return enqueue(state, async () => {
     signal.throwIfAborted();
+    await recover(state, signal);
     if (state.pending) {
       const job = state.pending;
       if (req.runId && job.runId === req.runId && job.recipe === recipe.id && job.accountId === account.id)
@@ -393,32 +619,31 @@ export function run(account, recipe, body, config = {}, ctx = {}, req = {}) {
 
     let submitted = false;
     try {
-      let endpoint;
-      let instanceUuid = 'direct';
-      if (base === API) {
-        await recover(state, signal);
-        const row = await acquire(state, recipe, config, minimum, signal);
-        instanceUuid = row.uuid;
-        if (typeof instanceUuid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(instanceUuid))
-          throw invalid('实例 UUID 无效。');
-        endpoint = await managedEndpoint(state, row, config, signal);
-      } else {
-        if (state.lease) await release(state);
-        endpoint = { url: base.replace(/\/v1$/i, ''), key: account.apiKey };
+      const acquired = await acquire(state, account, template, ctx, minimum, signal);
+      const row = await managedRow(state, acquired.row, signal);
+      const instanceUuid = row.uuid;
+      if (typeof instanceUuid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(instanceUuid))
+        throw invalid('实例 UUID 无效。');
+
+      const scriptId = template?.provision?.scriptId || '';
+      if (acquired.requiresBootstrap && scriptId && acquired.binding.provisionedScriptId !== scriptId) {
+        await provision(row, template, state, signal);
+        ctx.store?.save?.(bindKey(account.id), { ...acquired.binding, provisionedScriptId: scriptId });
       }
-      const output = await connect(endpoint, state, config, signal, async (remote, active) => {
+
+      const output = await connect(row, state, signal, async (remote, active) => {
         const comfy = await probe(remote, active);
-        if (!comfy && !recipe.async && !endpoint.row)
-          return httpInference(remote.url, remote.key, recipe, inputs(recipe, body), active);
         if (!comfy) throw new AutoDLError('COMFY_ENDPOINT', '推理地址未提供 ComfyUI API。', 502);
-        const id = await submitComfy(remote, recipe, payload, quantization, active, media);
+        await ensureModelDiscovery(remote, account, instanceUuid, template, recipe, ctx, active);
+        const id = await submitComfy(remote, recipe, payload, 'INT8', active, media);
         submitted = true;
         if (!recipe.async) return waitComfy(remote, recipe, id, active);
-        // 保存实例与连接方式，轮询只访问原实例，不进入调度或余额检查。
         const remoteId = instanceUuid + ':' + id;
-        keepPending(state, { remote: remoteId, id, endpoint, config, idle,
-          recipe: recipe.id, accountId: account.id, runId: req.runId }, recipe.timeoutSeconds);
-        return processing(remoteId);
+        keepPending(state, {
+          remote: remoteId, id, row, idle, recipe: recipe.id, accountId: account.id,
+          instanceUuid, runId: req.runId,
+        }, recipe.timeoutSeconds);
+        return accepted(remoteId, recipe);
       });
       if (!state.pending) await idleLease(state, idle);
       return output;
@@ -429,15 +654,19 @@ export function run(account, recipe, body, config = {}, ctx = {}, req = {}) {
         if (state.lease && err.code !== 'AUTODL_STOP_FAILED') await release(state);
       } catch (stopError) { error = stopError; }
       if (error.code !== 'AUTODL_STOP_FAILED') {
-        if (deadline.aborted) error = new AutoDLError('TIMEOUT', 'AutoDL 请求超过单次执行时限。', 504);
-        else if (signal.aborted) error = new AutoDLError('CANCELLED', 'AutoDL 请求已取消。', 499);
+        if (deadline.aborted) {
+          error = new AutoDLError('TIMEOUT', 'AutoDL 请求超过单次执行时限。', 504);
+          if (preventReplay) error.state = 'unknown';
+        } else if (signal.aborted) {
+          error = new AutoDLError('CANCELLED', 'AutoDL 请求已取消。', 499);
+          if (preventReplay) error.state = 'unknown';
+        }
       }
       if (preventReplay) error.retryable = false;
       throw error;
     }
   });
 }
-
 
 export async function shutdown(account) {
   const states = account ? [accounts.get(keyFor(account))].filter(Boolean) : [...accounts.values()];

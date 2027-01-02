@@ -1,13 +1,27 @@
 # 更新日志
 
-## [2.5.0] - 2027-01-02
+## [3.1.0] - 2027-01-02
 
-- 清单声明 `accountPrompt`：账号昵称、开发者 Token，以及可选的账号级 Pro 实例 ID。账号绑定优先于全局 `instanceUuid`。
-- 账号显式绑定实例时，支持完整 UUID 或唯一 8 位短 ID；只要实例存在且 GPU 数量 ≥ 1 即复用，不再被 GPU 型号卡住。绑定实例已释放时返回 `AUTODL_BOUND_INSTANCE_NOT_FOUND`，不会自动新建机器。
-- 未绑定实例时，优先复用匹配的开机实例，再唤醒关机实例；`autoCreate` 默认开启，无匹配实例时按 `5090-p` 建机。
-- 配置页默认对齐 RTX 5090 32GB：`gpuSpecUuid` 改为官方 Pro 规格下拉，配方 `preferredGpus` 放宽到 5090 / 4090D / 4090 / PRO 6000 / H800。
-- ComfyUI 改为加载 `short-drama-5090-h3-qwen-wan` 的 4 套生产工作流并注入动态参数。解析 `/history` 时继续兼容 `VHS_VideoCombine` 的 `gifs` MP4 输出。
-- 读写账号时完整保留并透传 `account.meta`。
+- 引入声明式运行模板注册表 `templates.json`（首个默认模板 `short-drama-5090`），将机型规格、镜像来源策略、幂等增量初始化脚本与暴露模型收敛为模板配置。
+- 登录表单改为通用 `accountPrompt`（隐藏冗余地址，仅填昵称、开发者 Token、运行模板下拉与可选已有实例 ID），且**登录阶段严格 0 费用只读**，不再在添加账号时提前建机或开机。
+- 首次真正调用生成时按模板按需初始化，并内置三级镜像解析策略：
+  1. 自有社区应用镜像（`image.applicationUuid`）优先——后续填入自有应用 UUID 后无需改代码即可自动切换并跳过增量脚本；
+  2. 账号已持有的私有镜像快通道（若接口不支持自动平滑降级）；
+  3. 公开社区应用底座（`spcwDDc6XW`）+ 内置幂等 SSH 增量初始化脚本（`provision.mjs`），任意新账号即刻可用。
+- 新增 ComfyUI `/object_info` 真实模型能力发现与持久化缓存：开机时自动校验每个模板模型所需的全部 ComfyUI 节点，缺失节点时提前给出明确诊断，并在模型目录中按实测可用集合暴露模型。
+- 保护用户原本手动保持开机的实例不被插件误关，仅对插件自己唤醒或新建的实例托管空闲关机与断线守护。
+
+## [3.0.0] - 2027-01-02
+
+- 改接 AutoDL.art 应用 API（`https://www.autodl.art`，`/api/v1/adl_dev/dev/instance/pro/*`），实例内 ComfyUI 改为端口 6006，最低宿主版本声明提升至 `3.0.0-beta.2`。
+- 解决社区镜像发布前的可用性：在 `APPLICATION.uuid` 为空时，登录与执行优先复用当前账号已有的 RTX 5090 实例；无已有实例时支持检测并回退至私有镜像 `image-a8830fafba`（`short-drama-5090-v2`）；保留 `APPLICATION.uuid` 字段供社区发布通过后无痛切换。
+- 彻底对齐 `short-drama-5090-h3-qwen-wan` 定稿的四条 5090 生产工作流与输出解析：
+  - `minimax-h3`（`video`）：INT8，25 步，`res_multistep`/`simple`，H3SigmaRefiner（+2 步，0.65→0，cosine），5 秒，864×480，24 fps，含 VRAM/RAM 清理。
+  - `minimax-h3-ref2va`（`video`）：`DenoMiniMaxH3ReferenceToVideo` + `ZealmanH3LoadImageToRefImages` + `VHS_LoadAudioUpload` + 4-step Turbo LoRA（0.75），`euler`/`beta`/8 步 + H3SigmaRefiner，5 秒，768×1344，24 fps，`VHS_VideoCombine` 合成原参考音频并优先下载 `-audio.mp4`。
+  - `qwen-image-edit`（`image`）：Qwen-Image-Edit 2511 fp8mixed + Lightning 4 步 LoRA + F2P LoRA（0.25）+ `CFGNorm` + `TextEncodeQwenImageEditPlus`（`image1`），4 步，CFG 1，`euler_ancestral`/`simple`，默认按原图比例最长边 1536。
+  - `wan2.2-i2v`（`video`）：`WanVideoWrapper` 高/低噪 14B fp8 双段采样（0→4 / 4→8）+ Lightx2v Distill LoRA（3.0/1.0），`unipc`/shift 8/8 步，5 秒（121 帧），24 fps，默认按原图比例最长边 1024，`VHS_VideoCombine` 输出 MP4。
+- 补齐 PrismGate 3.0.0-beta.2 异步保活与重启恢复：首次 `202` 响应返回顶层 `keepAliveMs`（轮询不续租），持久化最小可恢复状态（不含凭据、提示词或媒体）；进程重启后自动刷新实例连接信息继续轮询，原实例已关机或提交结果不明时返回 `state: "unknown"` 与 `retryable: false`，严禁重提或换号。
+- 配置面板仅保留 `idleAutoStopSec` 与 `minBalance`；故障转移仅在任务受理前对低余额、无库存、限流及明确权限拒绝返回宿主 `failoverError`。
 
 ## [2.4.1] - 2027-01-01
 
